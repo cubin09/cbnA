@@ -1,38 +1,28 @@
 --[[
-    autoparryCBN_DefaultLoadout.lua
-    CBN - compact DeathBall utility suite (default loadout edition).
-
-    Starts enabled: Auto Parry (Adaptive Range, Auto Curve UP, SmartParry),
-    Auto Ready, AutoRejoin (New server, 1h 15m timer, minimum 3 players,
-    1000+ wins), Auto Walk (Follow Ball), Walk Speed (Custom 51).
-
-    Runtime log:
-      * Fixed file: CBN_RuntimeLog_DefaultLoadout.txt in the executor workspace.
-      * The file is rewritten from the start on every script execution.
-      * Each line is flushed at once so the last line survives a freeze.
-      * If file writes are not available, lines go to the console as [CBN-LOG].
+    autoparry_scratchV2.lua
+    CBN - compact DeathBall utility suite.
 
     Combat
-      * Auto Parry (one merged engine: hook tracking, prediction, cooldown)
-      * Parry distance, Adaptive Range (ping/FPS), Blatant, Auto Curve,
-        Fast Clash (hardcoded), SmartParry (Ability Guard/Clash Breaker/Auto Ability)
+      * Auto Parry (reference engine)
+      * Parry distance, Blatant, Auto Curve
     Player
-      * Auto Ready, Freeze, Phase (walls / ground / both),
-        AutoRejoin (exact server / closest-region new server)
+      * Auto Ready, Freeze, Phase (stable pass-through; Mode: All / Walls / Ground / Off)
     Movement
       * Auto Walk, Walk Speed (reset-proof), Y Lock
     Other
-      * Name Tags, Players, Saved Positions, Auto Play (Yes / Agree prompts)
+      * Name Tags, Players, Saved Positions
 
     The CBN launcher is draggable and toggles the window. Only the header
     grip drags the window; every page and tab list scrolls with touch.
+
+    Runtime log:
+      * Fixed file: CBN_RuntimeLog_oldap_AutoRejoin_FollowBall.txt
+      * Rewritten from the start on every script execution.
+      * Logs detailed runtime only during the first 10 seconds.
 ]]
 
---==== Runtime log ====--
--- Detailed runtime log in one fixed file (rewritten on every execution).
--- Each line is flushed at once so the last line survives a freeze or crash.
--- This is global (not local) to keep the main chunk under Luau's 200
--- local-register limit.
+--==== Runtime log (detailed, first 10 seconds only) ====--
+-- Global (not local) to keep the main chunk under Luau's 200 local-register limit.
 RuntimeLog = {}
 do
     local writeFn, appendFn
@@ -65,37 +55,48 @@ do
     pcall(function()
         stamp = DateTime.now():FormatLocalTime("YYYYMMDD_HHMMSS", "local")
     end)
-    -- One fixed log file. Every execution rewrites it from the start.
-    RuntimeLog.Path = "CBN_RuntimeLog_DefaultLoadout.txt"
+    RuntimeLog.Path = "CBN_RuntimeLog_oldap_AutoRejoin_FollowBall.txt"
     RuntimeLog.Start = os.clock()
+    RuntimeLog.Limit = 10
+    RuntimeLog.Enabled = true
     RuntimeLog.Full = ""
     RuntimeLog.NewCount = 0
     RuntimeLog.Stage = "boot"
+    RuntimeLog.MainPhase = "starting"
+    RuntimeLog.FrameCount = 0
+    RuntimeLog.LastMainBeat = RuntimeLog.Start
     RuntimeLog.WriteFn = writeFn
     RuntimeLog.AppendFn = appendFn
+    RuntimeLog.Seeded = false
 
     local header = string.format(
-        "-- CBN runtime log | place=%s | job=%s | start=%s | rewritten each execution\n",
-        tostring(game.PlaceId or 0), tostring(game.JobId or ""), stamp)
+        "-- CBN runtime log | script=oldap_AutoRejoin_FollowBall | place=%s | job=%s | start=%s | rewrite-each-run | window=%ss\n",
+        tostring(game.PlaceId or 0), tostring(game.JobId or ""), stamp,
+        tostring(RuntimeLog.Limit))
     RuntimeLog.Full = header
-    local seeded = false
-    -- Try writefile first so the previous run's log is replaced, not appended.
     if writeFn then
-        seeded = pcall(writeFn, RuntimeLog.Path, header)
-        if not seeded then RuntimeLog.WriteFn = nil end
+        local ok = pcall(writeFn, RuntimeLog.Path, header)
+        RuntimeLog.Seeded = ok
+        if not ok then RuntimeLog.WriteFn = nil end
     end
-    if not seeded and appendFn then
-        seeded = pcall(appendFn, RuntimeLog.Path, "\n" .. header)
-        if not seeded then RuntimeLog.AppendFn = nil end
+    if not RuntimeLog.Seeded and appendFn then
+        local ok = pcall(appendFn, RuntimeLog.Path, "\n" .. header)
+        RuntimeLog.Seeded = ok
+        if not ok then RuntimeLog.AppendFn = nil end
     end
 
     function RuntimeLog.Log(tag, message)
+        if not RuntimeLog.Enabled then return end
         local elapsed = os.clock() - RuntimeLog.Start
-        local line = string.format("[%8.3f] %-10s | %s",
+        if elapsed >= RuntimeLog.Limit then
+            RuntimeLog.Enabled = false
+            return
+        end
+        local line = string.format("[%8.3f] %-11s | %s",
             elapsed, tostring(tag or "LOG"), tostring(message or ""))
         RuntimeLog.Full = RuntimeLog.Full .. line .. "\n"
         local written = false
-        if RuntimeLog.AppendFn then
+        if RuntimeLog.Seeded and RuntimeLog.AppendFn then
             local ok = pcall(RuntimeLog.AppendFn, RuntimeLog.Path, line .. "\n")
             if ok then
                 written = true
@@ -117,13 +118,27 @@ do
     end
 
     function RuntimeLog.Error(tag, err)
-        local now = os.clock()
-        if now - (RuntimeLog.LastErrorAt or -10) < 1 then return end
-        RuntimeLog.LastErrorAt = now
         RuntimeLog.Log("ERROR", tostring(tag) .. ": " .. tostring(err))
     end
+
+    function RuntimeLog.Snapshot(label)
+        if not RuntimeLog.Enabled then return end
+        local mem = "?"
+        pcall(function()
+            if type(gcinfo) == "function" then mem = tostring(gcinfo()) end
+        end)
+        RuntimeLog.Log("SNAPSHOT", string.format(
+            "%s stage=%s phase=%s frame=%d entries=%s hook=%s memKB=%s",
+            tostring(label or ""), tostring(RuntimeLog.Stage),
+            tostring(RuntimeLog.MainPhase), RuntimeLog.FrameCount or 0,
+            tostring(RuntimeLog.EntryCount or "?"),
+            tostring(RuntimeLog.HookInstalled or "?"), mem))
+    end
 end
-RuntimeLog.Log("BOOT", "script chunk started; log=" .. tostring(RuntimeLog.Path))
+RuntimeLog.Log("BOOT", "chunk started; log=" .. tostring(RuntimeLog.Path)
+    .. " limit=" .. tostring(RuntimeLog.Limit) .. "s")
+RuntimeLog.Log("BOOT", "thread=" .. tostring(coroutine.running())
+    .. " place=" .. tostring(game.PlaceId) .. " job=" .. tostring(game.JobId))
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -131,37 +146,44 @@ local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local GuiService = game:GetService("GuiService")
-
 RuntimeLog.Log("BOOT", "services ready")
-RuntimeLog.Log("ENV", "place=" .. tostring(game.PlaceId) .. " job=" .. tostring(game.JobId))
 pcall(function() RuntimeLog.Log("ENV", "executor=" .. tostring(identifyexecutor())) end)
-pcall(function() RuntimeLog.Log("ENV", "platform=" .. tostring(UserInputService:GetPlatform())) end)
+pcall(function()
+    RuntimeLog.Log("ENV", "platform=" .. tostring(UserInputService:GetPlatform()))
+end)
+pcall(function()
+    RuntimeLog.Log("ENV", "touch=" .. tostring(UserInputService.TouchEnabled)
+        .. " mouse=" .. tostring(UserInputService.MouseEnabled))
+end)
 
 RuntimeLog.Log("BOOT", "waiting for LocalPlayer")
+local waitStart = os.clock()
 local LocalPlayer = Players.LocalPlayer
 while not LocalPlayer do
     task.wait(0.1)
     LocalPlayer = Players.LocalPlayer
 end
-RuntimeLog.Log("BOOT", "LocalPlayer ready name=" .. tostring(LocalPlayer.Name)
-    .. " userId=" .. tostring(LocalPlayer.UserId))
-if game:IsLoaded() then
-    RuntimeLog.Log("BOOT", "game already loaded")
-else
+RuntimeLog.Log("BOOT", string.format("LocalPlayer ready in %.3fs name=%s userId=%s",
+    os.clock() - waitStart, tostring(LocalPlayer and LocalPlayer.Name),
+    tostring(LocalPlayer and LocalPlayer.UserId)))
+if not game:IsLoaded() then
     RuntimeLog.Log("BOOT", "waiting for game.Loaded")
+    waitStart = os.clock()
     game.Loaded:Wait()
-    RuntimeLog.Log("BOOT", "game.Loaded fired")
+    RuntimeLog.Log("BOOT", string.format("game.Loaded fired after %.3fs", os.clock() - waitStart))
+else
+    RuntimeLog.Log("BOOT", "game already loaded")
 end
 
 --==== Lifecycle ====--
 local previous = _G.__AutoParryScratchV2
 RuntimeLog.Log("LIFE", "previous instance type=" .. type(previous))
 if type(previous) == "table" and type(previous.Stop) == "function" then
+    local stopStart = os.clock()
     RuntimeLog.Log("LIFE", "previous.Stop BEGIN")
     local okStop, stopErr = pcall(previous.Stop)
-    RuntimeLog.Log("LIFE", "previous.Stop END ok=" .. tostring(okStop)
-        .. " err=" .. tostring(stopErr))
+    RuntimeLog.Log("LIFE", string.format("previous.Stop END ok=%s err=%s cost=%.3fs",
+        tostring(okStop), tostring(stopErr), os.clock() - stopStart))
     task.wait(0.05) -- let destroyed UI/connections flush cleanly
     RuntimeLog.Log("LIFE", "post-stop wait done")
 else
@@ -175,8 +197,8 @@ local function connect(signal, fn)
     connections[#connections + 1] = c
     return c
 end
-RuntimeLog.Log("GAME", "players in server=" .. tostring(#Players:GetPlayers())
-    .. " hasCharacter=" .. tostring(LocalPlayer.Character ~= nil))
+RuntimeLog.Log("GAME", "players=" .. tostring(#Players:GetPlayers())
+    .. " hasCharacter=" .. tostring(LocalPlayer and LocalPlayer.Character ~= nil))
 connect(LocalPlayer.CharacterAdded, function(ch)
     RuntimeLog.Log("GAME", "CharacterAdded " .. tostring(ch and ch.Name))
 end)
@@ -187,74 +209,418 @@ connect(Players.PlayerRemoving, function(plr)
     RuntimeLog.Log("GAME", "PlayerRemoving " .. tostring(plr and plr.Name))
 end)
 
---==== Config ====--
-local Config = {
+--==== Hardcoded AutoSpam / Clash settings (ported from basicAP.lua) ====--
+-- These are intentionally not exposed in the UI.
+local AUTO_SPAM_ENABLED = true
+local AUTO_SPAM_RATE = 0.0
+local AUTO_SPAM_MIN_CLICK_INTERVAL = 0.04
+local AUTO_SPAM_RANGE = 12
+local AUTO_SPAM_USE_CURVE_GUARD = true
+local CLASH_SPAM_ENABLED = true
+local CLASH_RADIUS = 13.5
+local CLASH_HOLD = 0.85
+
+--==== Config defaults ====--
+local Config
+local Persistence
+do
+local CONFIG_UNSET = {}
+local CONFIG_DEFAULTS = {
     AutoParry = true,
     ParryDistance = 14, -- studs, whole numbers
     Blatant = false,
-    AdaptiveRange = true,
-    SmartParry = true,
 
-    AutoCurve = true,
-    AutoCurveMode = "up", -- random | nearest | farthest | randomplayer | up
+    AutoCurve = false,
+    AutoCurveMode = "random", -- random | nearest | farthest | randomplayer | up | nearestup
     AutoCurveGrace = 0.3,
     AutoCurvePitchMin = 6,
     AutoCurvePitchMax = 62,
 
-    AbilityGuard = false,
-    ClashBreaker = false,
-    AutoAbility = false,
-    ParryRangeRing = false,
-
-    Disable3D = false,
-
     CloseRangeThreshold = 14,
     CooldownAware = true,
 
-    AutoReady = true,
+    AutoReady = false,
     ReadyPosition = Vector3.new(568.2, 284.7, -784.5),
     ReadyRate = 0.1,
     AutoReadyClamp = 1e6,
 
-    AutoWalk = true,
-    FollowBall = true,
-    WalkSpeedOn = true,
-    WalkSpeed = 51,
+    AutoWalk = false,
+    FollowBall = false,
+    WalkSpeedOn = false,
+    WalkSpeed = 26,
     YLock = false,
-    YTarget = nil,
+    YTarget = CONFIG_UNSET, -- CONFIG_UNSET means nil (AUTO)
 
     Freeze = false,
     Noclip = false,
-    PhaseMode = "walls", -- walls | ground | both
+    NoclipMode = "Both", -- Both | Walls | Ground | None (Phase pass-through)
     AutoRejoin = true,
     AutoRejoinMode = "new", -- exact | new
+    AutoRejoinServerList = "ingame", -- ingame | public (New mode only)
     AutoRejoinDelayOn = true, -- wait before activating AutoRejoin
     AutoRejoinHours = 1,
     AutoRejoinMinutes = 15,
     AutoRejoinSeconds = 0,
+    AutoRejoinLatencyOn = true, -- rejoin when server latency stays too high
+    AutoRejoinMaxLatency = 200, -- ms; rejoin after 60s at or above this value
     AutoRejoinMinPlayersOn = true, -- rejoin when other players drop below the minimum
     AutoRejoinMinPlayers = 3, -- 1..10, excludes the local player
     AutoRejoinMinWinsOn = true, -- rejoin when another player has enough wins
-    AutoRejoinMinWins = 1000, -- minimum wins, excludes the local player
+    AutoRejoinMinWins = 1500, -- minimum wins, excludes the local player
     NameTags = false,
-    AutoPlay = false, -- auto-accept Yes / Agree question prompts
 
+    -- Session-only values: never written to the settings file.
     FollowEnabled = false,
-    FollowUserId = nil,
+    FollowUserId = CONFIG_UNSET,
 }
-RuntimeLog.Log("CONFIG", "current defaults: AutoParry=" .. tostring(Config.AutoParry)
+
+local CONFIG_PERSIST_EXCLUDE = {
+    FollowEnabled = true,
+    FollowUserId = true,
+}
+
+local CONFIG_CHOICES = {
+    AutoCurveMode = {
+        random = true, nearest = true, farthest = true,
+        randomplayer = true, up = true, nearestup = true,
+    },
+    NoclipMode = { Both = true, Walls = true, Ground = true, None = true },
+    AutoRejoinMode = { exact = true, new = true },
+    AutoRejoinServerList = { ingame = true, public = true },
+}
+
+local CONFIG_NUMBER_RULES = {
+    ParryDistance = { min = 4, max = 40, int = true },
+    AutoCurveGrace = { min = 0, max = 5 },
+    AutoCurvePitchMin = { min = 0, max = 89 },
+    AutoCurvePitchMax = { min = 0, max = 89 },
+    CloseRangeThreshold = { min = 1, max = 100 },
+    ReadyRate = { min = 0.01, max = 5 },
+    AutoReadyClamp = { min = 1, max = 1e9 },
+    WalkSpeed = { min = 1, max = 500, int = true },
+    YTarget = { min = -1000, max = 5000, int = true },
+    AutoRejoinHours = { min = 0, max = 999, int = true },
+    AutoRejoinMinutes = { min = 0, max = 999, int = true },
+    AutoRejoinSeconds = { min = 0, max = 999, int = true },
+    AutoRejoinMaxLatency = { min = 0, max = 999999999, int = true },
+    AutoRejoinMinPlayers = { min = 1, max = 10, int = true },
+    AutoRejoinMinWins = { min = 1, max = 999999, int = true },
+}
+
+--==== Device settings persistence ====--
+-- Settings are stored as JSON in the executor's workspace folder and loaded
+-- before the UI is built, so every control starts with the last used value.
+Persistence = {
+    Path = "CBN_Settings_oldap_AutoRejoin_FollowBall_basicAP_Spam.txt",
+    Paused = false,
+    Available = false,
+    Dirty = false,
+    Scheduled = false,
+    LastSaveAt = -math.huge,
+    Backing = {},
+    WriteFn = nil,
+    ReadFn = nil,
+    SaveLogged = false,
+}
+
+do
+    local function findExecutorFn(...)
+        local names = { ... }
+        local env = nil
+        pcall(function()
+            env = (type(getgenv) == "function" and getgenv()) or nil
+        end)
+        for _, name in ipairs(names) do
+            local fn
+            if type(env) == "table" then
+                pcall(function() fn = env[name] end)
+            end
+            if type(fn) ~= "function" then
+                pcall(function() fn = _G[name] end)
+            end
+            if type(fn) == "function" then return fn end
+            pcall(function()
+                local fenv = getfenv and getfenv(0) or nil
+                if type(fenv) == "table" then fn = fenv[name] end
+            end)
+            if type(fn) == "function" then return fn end
+        end
+        return nil
+    end
+
+    local directWrite, directRead
+    pcall(function() directWrite = writefile end)
+    pcall(function() directRead = readfile end)
+    Persistence.WriteFn = type(directWrite) == "function" and directWrite
+        or findExecutorFn("writefile", "write_file")
+    Persistence.ReadFn = type(directRead) == "function" and directRead
+        or findExecutorFn("readfile", "read_file")
+    Persistence.Available = type(Persistence.WriteFn) == "function"
+        and type(Persistence.ReadFn) == "function"
+
+    local jsonService = nil
+    pcall(function() jsonService = game:GetService("HttpService") end)
+
+    local function jsonEncode(value)
+        if not jsonService then return nil end
+        local ok, encoded = pcall(function()
+            return jsonService:JSONEncode(value)
+        end)
+        if ok and type(encoded) == "string" then return encoded end
+        return nil
+    end
+
+    local function jsonDecode(text)
+        if not jsonService then return nil end
+        local ok, decoded = pcall(function()
+            return jsonService:JSONDecode(text)
+        end)
+        if ok and type(decoded) == "table" then return decoded end
+        return nil
+    end
+
+    local function encodeStored(value)
+        local kind = type(value)
+        if kind == "boolean" or kind == "string" then
+            return value, true
+        end
+        if kind == "number" then
+            if value ~= value or value == math.huge or value == -math.huge then
+                return nil, false
+            end
+            return value, true
+        end
+        if typeof(value) == "Vector3" then
+            local x, y, z = value.X, value.Y, value.Z
+            if x ~= x or y ~= y or z ~= z
+                or x == math.huge or x == -math.huge
+                or y == math.huge or y == -math.huge
+                or z == math.huge or z == -math.huge then
+                return nil, false
+            end
+            return { __vector3 = { x = x, y = y, z = z } }, true
+        end
+        return nil, false
+    end
+
+    local function decodeStored(value)
+        if type(value) == "table" then
+            local vec = rawget(value, "__vector3")
+            if type(vec) == "table" then
+                local x, y, z = vec.x, vec.y, vec.z
+                if type(x) == "number" and type(y) == "number" and type(z) == "number"
+                    and x == x and y == y and z == z
+                    and x ~= math.huge and x ~= -math.huge
+                    and y ~= math.huge and y ~= -math.huge
+                    and z ~= math.huge and z ~= -math.huge then
+                    return Vector3.new(x, y, z), true
+                end
+            end
+            return nil, false
+        end
+        return value, true
+    end
+
+    function Persistence.SaveNow()
+        if Persistence.Paused or not Persistence.Available then return false end
+        local stored = {}
+        for key, value in pairs(Persistence.Backing) do
+            if not CONFIG_PERSIST_EXCLUDE[key] and value ~= nil then
+                local encoded, okEncode = encodeStored(value)
+                if okEncode then stored[key] = encoded end
+            end
+        end
+        local text = jsonEncode({ version = 1, settings = stored })
+        if not text then return false end
+        local okWrite, writeErr = pcall(Persistence.WriteFn, Persistence.Path, text)
+        Persistence.Dirty = false
+        Persistence.LastSaveAt = os.clock()
+        if not okWrite then
+            RuntimeLog.Log("SETTINGS", "save failed: " .. tostring(writeErr))
+            return false
+        end
+        if not Persistence.SaveLogged then
+            Persistence.SaveLogged = true
+            RuntimeLog.Log("SETTINGS", "saving to " .. tostring(Persistence.Path))
+        end
+        return true
+    end
+
+    function Persistence.ScheduleSave()
+        if Persistence.Paused or not Persistence.Available then return end
+        Persistence.Dirty = true
+        if Persistence.Scheduled then return end
+        -- Save the first change immediately, then debounce rapid slider drags.
+        local wait = 0.15 - (os.clock() - Persistence.LastSaveAt)
+        if wait <= 0 then
+            Persistence.SaveNow()
+            return
+        end
+        Persistence.Scheduled = true
+        task.delay(wait, function()
+            Persistence.Scheduled = false
+            if Persistence.Dirty and not Persistence.Paused then
+                Persistence.SaveNow()
+            end
+        end)
+    end
+
+    function Persistence.Flush()
+        if Persistence.Dirty and not Persistence.Paused then
+            return Persistence.SaveNow()
+        end
+        return true
+    end
+
+    function Persistence.ReadStored()
+        if not Persistence.Available then return nil, "no file io" end
+        local okRead, text = pcall(Persistence.ReadFn, Persistence.Path)
+        if not okRead then return nil, tostring(text) end
+        if type(text) ~= "string" or text == "" then return nil, "missing" end
+        local decoded = jsonDecode(text)
+        if type(decoded) ~= "table" or type(decoded.settings) ~= "table" then
+            return nil, "invalid"
+        end
+        return decoded.settings
+    end
+
+    local function validateSetting(key, raw)
+        local default = CONFIG_DEFAULTS[key]
+        local value, decodedOk = decodeStored(raw)
+        if not decodedOk then return false, nil end
+
+        local choices = CONFIG_CHOICES[key]
+        if choices then
+            local kind = type(value)
+            if (kind == "string" or kind == "number") and choices[value] then
+                return true, value
+            end
+            return false, nil
+        end
+
+        if default == CONFIG_UNSET then
+            if type(value) ~= "number" or value ~= value
+                or value == math.huge or value == -math.huge then
+                return false, nil
+            end
+            local rule = CONFIG_NUMBER_RULES[key]
+            if rule then
+                value = math.clamp(value, rule.min, rule.max)
+                if rule.int then value = math.floor(value + 0.5) end
+            end
+            return true, value
+        end
+
+        local defaultKind = type(default)
+        if defaultKind == "boolean" then
+            if type(value) == "boolean" then return true, value end
+            return false, nil
+        end
+        if defaultKind == "number" then
+            if type(value) ~= "number" or value ~= value
+                or value == math.huge or value == -math.huge then
+                return false, nil
+            end
+            local rule = CONFIG_NUMBER_RULES[key]
+            if rule then
+                value = math.clamp(value, rule.min, rule.max)
+                if rule.int then value = math.floor(value + 0.5) end
+            end
+            return true, value
+        end
+        if defaultKind == "string" then
+            if type(value) == "string" and #value <= 128 then
+                return true, value
+            end
+            return false, nil
+        end
+        if typeof(default) == "Vector3" then
+            if typeof(value) == "Vector3" then
+                local x, y, z = value.X, value.Y, value.Z
+                if x == x and y == y and z == z
+                    and x ~= math.huge and x ~= -math.huge
+                    and y ~= math.huge and y ~= -math.huge
+                    and z ~= math.huge and z ~= -math.huge then
+                    return true, value
+                end
+            end
+            return false, nil
+        end
+        return false, nil
+    end
+
+    local rawStore = {}
+    for key, default in pairs(CONFIG_DEFAULTS) do
+        if default ~= CONFIG_UNSET then rawStore[key] = default end
+    end
+
+    local loadedCount = 0
+    local stored, loadStatus = Persistence.ReadStored()
+    if stored then
+        loadStatus = "ok"
+        for key, _ in pairs(CONFIG_DEFAULTS) do
+            if not CONFIG_PERSIST_EXCLUDE[key] then
+                local raw = stored[key]
+                if raw ~= nil then
+                    local okValue, value = validateSetting(key, raw)
+                    if okValue then
+                        rawStore[key] = value
+                        loadedCount = loadedCount + 1
+                    end
+                end
+            end
+        end
+    end
+    if rawStore.NoclipMode == "None" then
+        rawStore.Noclip = false
+    end
+
+    Persistence.Backing = rawStore
+    RuntimeLog.Log("SETTINGS", string.format(
+        "path=%s available=%s loaded=%d status=%s",
+        tostring(Persistence.Path), tostring(Persistence.Available),
+        loadedCount, tostring(loadStatus)))
+
+    -- Proxy table: reads/writes go to rawStore and every user-visible Config
+    -- change triggers the debounced save automatically.
+    local ConfigProxy = {}
+    setmetatable(ConfigProxy, {
+        __index = function(_, key)
+            return rawStore[key]
+        end,
+        __newindex = function(_, key, value)
+            rawStore[key] = value
+            if not CONFIG_PERSIST_EXCLUDE[key] then
+                Persistence.ScheduleSave()
+            end
+        end,
+    })
+    Config = ConfigProxy
+end
+end
+
+RuntimeLog.Log("CONFIG", "AutoParry=" .. tostring(Config.AutoParry)
+    .. " Distance=" .. tostring(Config.ParryDistance)
+    .. " ClashSpam=" .. tostring(CLASH_SPAM_ENABLED)
+    .. " AutoSpam=" .. tostring(AUTO_SPAM_ENABLED)
+    .. " AutoCurve=" .. tostring(Config.AutoCurve)
     .. " AutoReady=" .. tostring(Config.AutoReady)
     .. " AutoWalk=" .. tostring(Config.AutoWalk)
     .. " FollowBall=" .. tostring(Config.FollowBall)
-    .. " AutoRejoin=" .. tostring(Config.AutoRejoin))
+    .. " WalkSpeedOn=" .. tostring(Config.WalkSpeedOn)
+    .. " WalkSpeed=" .. tostring(Config.WalkSpeed)
+    .. " Freeze=" .. tostring(Config.Freeze)
+    .. " Noclip=" .. tostring(Config.Noclip)
+    .. " AutoRejoin=" .. tostring(Config.AutoRejoin)
+    .. " AutoRejoinMode=" .. tostring(Config.AutoRejoinMode)
+    .. " AutoRejoinServerList=" .. tostring(Config.AutoRejoinServerList)
+    .. " NameTags=" .. tostring(Config.NameTags))
 
 local SLIDER_MIN = 4
 local SLIDER_MAX = 40
-local ADAPTIVE_MAX_RADIUS = 50
 
 -- Filled in by the engine / utility sections below. The UI only calls them.
 local blatantReset = nil
-local blatantRestore = nil
 local autoCurveEnable = nil
 local autoCurveOnParry = nil
 local autoCurveCleanup = nil
@@ -265,141 +631,12 @@ local walkSpeedReset = nil
 local yLockReset = nil
 local freezeReset = nil
 local noclipReset = nil
-local autoRejoinForce = nil
 local nameTagsReset = nil
-local nameTagsRefresh = nil
 local followReset = nil
+local autoRejoinForce = nil
 local refreshPlayersUI = nil
 local refreshPositionsUI = nil
 local savedPositions = {}
-local activePosition = nil
-local disable3DApply = nil
-local extraHooks = {}
-do
-    --==== Adaptive Range (ping + FPS based parry distance) ====--
-    -- Ping anchors follow the requested curve: <=30 ms -> 15 studs,
-    -- 100 ms -> 20 studs, 150 ms -> 25 studs, with linear interpolation between
-    -- them and a capped linear extension for higher latency. Low FPS adds both
-    -- extra radius and click-early lead time so slow frames still parry in time.
-    local StatsService = nil
-    pcall(function() StatsService = game:GetService("Stats") end)
-
-    local adaptiveMetrics = {
-        fps = 60,
-        ping = 80,
-        rawPing = 80,
-        frames = 0,
-        windowStart = os.clock(),
-        nextPingAt = 0,
-        infoAt = 0,
-    }
-    local pingItem = nil
-
-    local function readPingMs()
-        if not StatsService then return nil end
-        if not pingItem then
-            local ok, item = pcall(function()
-                return StatsService.Network.ServerStatsItem["Data Ping"]
-            end)
-            if not ok or not item then return nil end
-            pingItem = item
-        end
-        local ok, ms = pcall(pingItem.GetValue, pingItem)
-        if not ok then
-            pingItem = nil
-            return nil
-        end
-        return ms
-    end
-
-    local function adaptiveDistanceForPing(pingMs)
-        if pingMs <= 30 then return 15 end
-        if pingMs <= 100 then
-            return 15 + ((pingMs - 30) / 70) * 5
-        end
-        if pingMs <= 150 then
-            return 20 + ((pingMs - 100) / 50) * 5
-        end
-        return 25 + (pingMs - 150) * 0.1
-    end
-
-    local function adaptiveFpsPenalty(fps)
-        if fps >= 55 then return 0, 0 end
-        local deficit = math.clamp((55 - fps) / 55, 0, 1)
-        return deficit * 12, deficit * 0.10
-    end
-
-    local function effectiveParryDistance()
-        local base = Config.ParryDistance or 14
-        if not Config.AdaptiveRange then return base end
-        local distance = adaptiveDistanceForPing(adaptiveMetrics.ping or 80)
-        local fpsExtra = adaptiveFpsPenalty(adaptiveMetrics.fps or 60)
-        return math.clamp(distance + fpsExtra, 15, ADAPTIVE_MAX_RADIUS)
-    end
-
-    local function adaptiveLeadBonus()
-        if not Config.AdaptiveRange then return 0 end
-        local _, lead = adaptiveFpsPenalty(adaptiveMetrics.fps or 60)
-        return lead
-    end
-
-    local function adaptiveMetricsStep(now)
-        local metrics = adaptiveMetrics
-        metrics.frames = metrics.frames + 1
-        local elapsed = now - metrics.windowStart
-        if elapsed >= 0.25 then
-            local measured = metrics.frames / elapsed
-            if measured > 0 and measured < 1000 then
-                metrics.fps = metrics.fps * 0.4 + measured * 0.6
-            end
-            metrics.frames = 0
-            metrics.windowStart = now
-        end
-
-        if now >= metrics.nextPingAt then
-            metrics.nextPingAt = now + 0.25
-            local ms = readPingMs()
-            if type(ms) == "number" and ms == ms and ms >= 0 then
-                metrics.rawPing = ms
-                metrics.ping = metrics.ping * 0.6 + ms * 0.4
-            end
-        end
-
-        local label = extraHooks.adaptiveInfoLabel
-        local row = extraHooks.adaptiveInfoRow
-        if label and row and row.Visible and now >= metrics.infoAt then
-            metrics.infoAt = now + 0.2
-            label.Text = string.format(
-                "PING %dms  FPS %d  R %.1f",
-                math.floor((metrics.ping or 80) + 0.5),
-                math.floor((metrics.fps or 60) + 0.5),
-                extraHooks.effectiveParryDistance()
-            )
-        end
-    end
-
-    extraHooks.effectiveParryDistance = effectiveParryDistance
-    extraHooks.adaptiveLeadBonus = adaptiveLeadBonus
-
-    local adaptivePaused = true
-    connect(RunService.RenderStepped, function()
-        if not running then return end
-        if not Config.AdaptiveRange then
-            if not adaptivePaused then
-                adaptivePaused = true
-                adaptiveMetrics.frames = 0
-            end
-            return
-        end
-        if adaptivePaused then
-            adaptivePaused = false
-            adaptiveMetrics.frames = 0
-            adaptiveMetrics.windowStart = os.clock()
-            adaptiveMetrics.nextPingAt = 0
-        end
-        adaptiveMetricsStep(os.clock())
-    end)
-end
 
 --==== Theme ====--
 local Theme = {
@@ -420,18 +657,16 @@ local Theme = {
 --==== UI helpers ====--
 local function new(class, props, parent)
     local obj = Instance.new(class)
+    RuntimeLog.NewCount = (RuntimeLog.NewCount or 0) + 1
+    if RuntimeLog.Enabled and RuntimeLog.NewCount % 100 == 0 then
+        RuntimeLog.Log("INSTANCE", "count=" .. tostring(RuntimeLog.NewCount)
+            .. " last=" .. tostring(class) .. " stage=" .. tostring(RuntimeLog.Stage))
+    end
     for k, v in pairs(props) do
         obj[k] = v
     end
     if parent then
         obj.Parent = parent
-    end
-    RuntimeLog.NewCount = RuntimeLog.NewCount + 1
-    if RuntimeLog.NewCount % 50 == 0 then
-        RuntimeLog.Log("INSTANCE", "count=" .. tostring(RuntimeLog.NewCount)
-            .. " class=" .. tostring(class)
-            .. " parent=" .. (parent and tostring(parent.Name) or "nil")
-            .. " stage=" .. tostring(RuntimeLog.Stage))
     end
     return obj
 end
@@ -460,12 +695,10 @@ local function tween(obj, duration, props, style, direction)
 end
 
 --==== GUI root ====--
-RuntimeLog.Log("UI", "resolving PlayerGui")
 local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
 if not playerGui then
     playerGui = LocalPlayer:WaitForChild("PlayerGui", 10)
 end
-RuntimeLog.Log("UI", "PlayerGui ready; clearing old GUIs")
 
 local okHui, hui = pcall(function()
     return gethui and gethui()
@@ -484,7 +717,6 @@ destroyOldGuis(uiParent)
 if playerGui and playerGui ~= uiParent then
     destroyOldGuis(playerGui)
 end
-RuntimeLog.Log("UI", "old GUI cleanup done")
 
 --==== Staged Loader UI (prevents frame-1 execution freeze) ====--
 local Loader = {}
@@ -609,18 +841,19 @@ do
 
     function Loader.Step(pct, message)
         if not running then
-            RuntimeLog.Log("STEP", "skipped (not running): " .. tostring(message))
+            RuntimeLog.Log("STEP", "SKIPPED (not running): " .. tostring(message))
             return
         end
+        local stepStart = os.clock()
         currentStage = math.min(currentStage + 1, TOTAL_STAGES)
         pct = math.clamp(pct or 0, 0, 100)
-        local stepText = tostring(currentStage) .. "/" .. tostring(TOTAL_STAGES)
-            .. " " .. tostring(message or "Loading...")
-        RuntimeLog.Stage = stepText
-        RuntimeLog.Log("STEP", stepText .. " BEGIN instances=" .. tostring(RuntimeLog.NewCount))
         statusLabel.Text = message or "Loading..."
         pctLabel.Text = tostring(math.floor(pct)) .. "%"
         stageCountLabel.Text = tostring(currentStage) .. " / " .. tostring(TOTAL_STAGES)
+        RuntimeLog.Stage = tostring(message or "Loading...")
+        RuntimeLog.Log("STEP", string.format("BEGIN #%d/%d pct=%d message=%s instances=%d",
+            currentStage, TOTAL_STAGES, math.floor(pct), tostring(message),
+            RuntimeLog.NewCount or 0))
         pcall(function()
             tween(fill, math.max(0.08, LOADER_DELAY), {
                 Size = UDim2.new(pct / 100, 0, 1, 0),
@@ -631,17 +864,18 @@ do
         else
             RunService.Heartbeat:Wait()
         end
-        RuntimeLog.Log("STEP", stepText .. " END instances=" .. tostring(RuntimeLog.NewCount))
+        RuntimeLog.Log("STEP", string.format("END   #%d/%d message=%s wait=%.3fs total=%.3fs",
+            currentStage, TOTAL_STAGES, tostring(message),
+            os.clock() - stepStart, os.clock() - stepStart))
     end
 
     function Loader.Finish(targetGui)
+        RuntimeLog.Log("LOADER", "Finish BEGIN")
         if not running then
             RuntimeLog.Log("LOADER", "Finish skipped (not running)")
             pcall(function() loaderGui:Destroy() end)
             return
         end
-        RuntimeLog.Stage = "finish"
-        RuntimeLog.Log("LOADER", "Finish BEGIN")
         statusLabel.Text = "Ready!"
         pctLabel.Text = "100%"
         stageCountLabel.Text = tostring(TOTAL_STAGES) .. " / " .. tostring(TOTAL_STAGES)
@@ -649,7 +883,7 @@ do
             tween(fill, 0.16, { Size = UDim2.new(1, 0, 1, 0) })
         end)
         task.wait(math.max(0.18, LOADER_DELAY))
-        RuntimeLog.Log("LOADER", "Finish wait 1 done; showing window")
+        RuntimeLog.Log("LOADER", "Finish first wait done; showing window")
         if targetGui then
             targetGui.Enabled = true
         end
@@ -657,17 +891,15 @@ do
             tween(card, 0.16, { Size = UDim2.fromOffset(230, 84), BackgroundTransparency = 0.2 })
         end)
         task.wait(0.16)
-        RuntimeLog.Log("LOADER", "Finish wait 2 done; destroying loader")
         pcall(function() loaderGui:Destroy() end)
         RuntimeLog.Stage = "running"
-        RuntimeLog.Log("LOADER", "Finish END")
+        RuntimeLog.Log("LOADER", "Finish END; instances=" .. tostring(RuntimeLog.NewCount or 0))
     end
 
     function Loader.Destroy()
         pcall(function() loaderGui:Destroy() end)
     end
 end
-RuntimeLog.Log("UI", "loader UI built")
 Loader.Step(10, "Initializing theme & UI root...")
 
 local camera = workspace.CurrentCamera
@@ -757,7 +989,6 @@ for row = 0, 2 do
     end
 end
 
-RuntimeLog.Log("UI", "window/header ready")
 --==== Tabs + content ====--
 local BODY_Y = HEADER_H
 
@@ -913,7 +1144,6 @@ tabs.Combat.Bar.Visible = true
 tabs.Combat.Page.Visible = true
 tabs.Combat.Page.Parent = content
 
-RuntimeLog.Log("UI", "tabs/content ready instances=" .. tostring(RuntimeLog.NewCount))
 --==== Window drag: grip only ====--
 local dragging = false
 local dragStart = nil
@@ -949,7 +1179,6 @@ connect(UserInputService.InputEnded, function(input)
     end
 end)
 
-RuntimeLog.Log("UI", "window drag bound")
 --==== CBN launcher (draggable, click to show/hide the window) ====--
 local fab = new("TextButton", {
     Name = "CBNLauncher",
@@ -1037,12 +1266,6 @@ local function makePill(parent, initial, onChanged, width)
     end
 
     connect(pill.MouseButton1Click, function()
-        local owner = pill.Parent
-        local context = tostring(owner and owner.Name or "?")
-        if owner and owner.Parent and owner.Parent.Name ~= "Inner" then
-            context = tostring(owner.Parent.Name) .. "/" .. context
-        end
-        RuntimeLog.Log("CLICK", "pill " .. context .. " -> " .. (state and "OFF" or "ON"))
         set(not state)
         if onChanged then onChanged(state) end
     end)
@@ -1053,7 +1276,6 @@ end
 
 local function makeModule(parent, order, title, options)
     options = options or {}
-    RuntimeLog.Log("MODULE", "build BEGIN " .. tostring(title))
     local hasToggle = options.toggleKey ~= nil
     local card = new("Frame", {
         Name = title,
@@ -1168,29 +1390,13 @@ local function makeModule(parent, order, title, options)
     end
     module.SetPill = setPill
 
-    -- While the module is open, keep the settings panel exactly as tall as its
-    -- content. Rows that expand in place (e.g. dropdown option lists) would
-    -- otherwise be clipped by the panel/card while the module height stayed put.
-    connect(inner:GetPropertyChangedSignal("AbsoluteSize"), function()
-        if not module.Open then return end
-        local height = inner.AbsoluteSize.Y
-        if height <= 0 then return end
-        if module.Tween then
-            module.Tween:Cancel()
-            module.Tween = nil
-        end
-        module.Panel.Size = UDim2.new(1, 0, 0, height)
-    end)
-
     function module:resize()
         if not self.Open then return end
         local height = inner.AbsoluteSize.Y
         if height <= 0 then
-            -- AbsoluteSize is only valid after a render step, so retry there
-            -- instead of task.defer (which can resolve before layout is done).
-            if self.ResizeTries >= 10 then return end
+            if self.ResizeTries >= 6 then return end
             self.ResizeTries = self.ResizeTries + 1
-            RunService.RenderStepped:Once(function()
+            task.defer(function()
                 if self.Open then self:resize() end
             end)
             return
@@ -1204,8 +1410,6 @@ local function makeModule(parent, order, title, options)
 
     function module:setOpen(open)
         if self.Open == open then return end
-        RuntimeLog.Log("CLICK", "module " .. tostring(self.Card and self.Card.Name)
-            .. " open=" .. tostring(open))
         self.Open = open
         closeAllDropdowns()
         tween(arrow, 0.16, { Rotation = open and 90 or 0 })
@@ -1227,16 +1431,20 @@ local function makeModule(parent, order, title, options)
         module:setOpen(not module.Open)
     end)
 
+    -- Dropdowns expand inside Inner, so keep the module panel height synced
+    -- with Inner's real height. Without this, open option lists get clipped.
+    inner:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+        if module.Open then module:resize() end
+    end)
+
     if options.defaultOpen then
         task.defer(function() module:setOpen(true) end)
     end
 
-    RuntimeLog.Log("MODULE", "build END " .. tostring(title))
     return module
 end
 
 local function makeSimpleToggle(parent, order, title, key, onToggle)
-    RuntimeLog.Log("MODULE", "simple BEGIN " .. tostring(title))
     local card = new("Frame", {
         Name = title,
         LayoutOrder = order,
@@ -1262,7 +1470,6 @@ local function makeSimpleToggle(parent, order, title, key, onToggle)
         Config[key] = on
         if onToggle then onToggle(on) end
     end)
-    RuntimeLog.Log("MODULE", "simple END " .. tostring(title))
     return card
 end
 
@@ -1304,13 +1511,83 @@ local function makeToggleRow(parent, order, label, get, set, onChanged)
 
     connect(hit.MouseButton1Click, function()
         local on = not get()
-        RuntimeLog.Log("CLICK", "row " .. tostring(label) .. " -> " .. (on and "ON" or "OFF"))
         set(on)
         setPill(on)
         if onChanged then onChanged(on) end
     end)
 
     return row, setPill
+end
+
+local function makeSegmentedRow(parent, order, label, options, get, set, width)
+    local row = new("Frame", {
+        Name = label,
+        LayoutOrder = order,
+        Size = UDim2.new(1, 0, 0, 23),
+        BackgroundColor3 = Theme.row,
+        BorderSizePixel = 0,
+    }, parent)
+    round(row, 5)
+
+    local count = #options
+    local groupWidth = width or 64
+
+    new("TextLabel", {
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(7, 0),
+        Size = UDim2.new(1, -(groupWidth + 14), 1, 0),
+        Font = Enum.Font.Gotham,
+        Text = label,
+        TextSize = 9,
+        TextColor3 = Theme.text,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, row)
+    local group = new("Frame", {
+        Position = UDim2.new(1, -groupWidth - 5, 0.5, -8),
+        Size = UDim2.fromOffset(groupWidth, 16),
+        BackgroundTransparency = 1,
+    }, row)
+    new("UIListLayout", {
+        FillDirection = Enum.FillDirection.Horizontal,
+        Padding = UDim.new(0, 2),
+        SortOrder = Enum.SortOrder.LayoutOrder,
+    }, group)
+
+    local buttons = {}
+    local function refresh()
+        local current = get()
+        for _, option in ipairs(options) do
+            local button = buttons[option.value]
+            if button then
+                local on = current == option.value
+                button.BackgroundColor3 = on and Theme.accent or Theme.off
+                button.TextColor3 = on and Theme.bg or Theme.text
+            end
+        end
+    end
+
+    for index, option in ipairs(options) do
+        local button = new("TextButton", {
+            LayoutOrder = index,
+            Size = UDim2.new(1 / count, -2, 1, 0),
+            BackgroundColor3 = Theme.off,
+            BorderSizePixel = 0,
+            AutoButtonColor = false,
+            Text = option.label,
+            Font = Enum.Font.GothamBold,
+            TextSize = 8,
+            TextColor3 = Theme.text,
+        }, group)
+        round(button, 4)
+        buttons[option.value] = button
+        connect(button.MouseButton1Click, function()
+            set(option.value)
+            refresh()
+        end)
+    end
+
+    refresh()
+    return row, refresh
 end
 
 local function makeActionRow(parent, order, label, buttonText, onPress)
@@ -1347,7 +1624,6 @@ local function makeActionRow(parent, order, label, buttonText, onPress)
     }, row)
     round(button, 4)
     connect(button.MouseButton1Click, function()
-        RuntimeLog.Log("CLICK", "action " .. tostring(label) .. " [" .. tostring(buttonText) .. "]")
         if onPress then onPress() end
     end)
     return row
@@ -1426,13 +1702,11 @@ local function makeStepperRow(parent, order, label, getText, onStep)
             refresh()
             task.spawn(function()
                 task.wait(0.38)
-                local expires = os.clock() + 30
-                while holding and running and button.Visible and os.clock() < expires do
+                while holding and running do
                     onStep(direction)
                     refresh()
                     task.wait(0.06)
                 end
-                holding = false
             end)
         end)
         connect(button.InputEnded, function(input)
@@ -1446,71 +1720,6 @@ local function makeStepperRow(parent, order, label, getText, onStep)
     attach(plus, 1)
 
     return row, refresh
-end
-
-local function makeNumberInputRow(parent, order, label, get, set, onChanged, opts)
-    opts = opts or {}
-    local wrapped = opts.wrapLabel == true
-    local rowHeight = opts.height or (wrapped and 38 or 23)
-    local labelSize = opts.labelSize or (wrapped and 8 or 9)
-    local boxWidth = opts.boxWidth or 64
-    local minValue = opts.minValue or 0
-    local maxValue = opts.maxValue or 999
-    local row = new("Frame", {
-        Name = opts.name or label,
-        LayoutOrder = order,
-        Size = UDim2.new(1, 0, 0, rowHeight),
-        BackgroundColor3 = Theme.row,
-        BorderSizePixel = 0,
-    }, parent)
-    round(row, 5)
-
-    new("TextLabel", {
-        BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(7, wrapped and 2 or 0),
-        Size = wrapped and UDim2.new(1, -(boxWidth + 16), 0, rowHeight - 4)
-            or UDim2.new(1, -(boxWidth + 16), 1, 0),
-        Font = Enum.Font.Gotham,
-        Text = label,
-        TextSize = labelSize,
-        TextColor3 = Theme.text,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextYAlignment = wrapped and Enum.TextYAlignment.Top or Enum.TextYAlignment.Center,
-        TextWrapped = wrapped,
-    }, row)
-
-    local box = new("TextBox", {
-        Size = UDim2.fromOffset(boxWidth, 16),
-        Position = UDim2.new(1, -(boxWidth + 5), 0.5, -8),
-        BackgroundColor3 = Theme.off,
-        BorderSizePixel = 0,
-        Text = tostring(get() or 0),
-        PlaceholderText = "0",
-        PlaceholderColor3 = Theme.muted,
-        ClearTextOnFocus = false,
-        Font = Enum.Font.GothamBold,
-        TextSize = 8,
-        TextColor3 = Theme.accent,
-        TextXAlignment = Enum.TextXAlignment.Center,
-    }, row)
-    round(box, 4)
-    local boxStroke = outline(box, Theme.stroke, 1)
-    boxStroke.Transparency = 0.45
-
-    local function commit()
-        local n = tonumber(box.Text)
-        if not n or n ~= n then n = get() or 0 end
-        n = math.clamp(math.floor(n), minValue, maxValue)
-        set(n)
-        box.Text = tostring(n)
-        if onChanged then onChanged(n) end
-    end
-
-    connect(box.FocusLost, function()
-        commit()
-    end)
-
-    return row
 end
 
 --==== Animated dropdown row ====--
@@ -1818,8 +2027,6 @@ local function makeDropdownRow(parent, order, label, options, getValue, setValue
 
         connect(button.MouseButton1Click, function()
             if not open then return end
-            RuntimeLog.Log("CLICK", "dropdown " .. tostring(label) .. " = "
-                .. tostring(option.label or option.value))
             setValue(option.value)
             refresh()
             setOpen(false)
@@ -1839,7 +2046,6 @@ local function makeDropdownRow(parent, order, label, options, getValue, setValue
     end)
 
     connect(trigger.MouseButton1Click, function()
-        RuntimeLog.Log("CLICK", "dropdown " .. tostring(label) .. " open=" .. tostring(not open))
         setOpen(not open)
     end)
 
@@ -1958,8 +2164,6 @@ local function makeSliderRow(parent, order, opts)
         if kind == Enum.UserInputType.MouseButton1 or kind == Enum.UserInputType.Touch then
             sliderDragging = true
             content.ScrollingEnabled = false
-            RuntimeLog.Log("CLICK", "slider " .. tostring(opts.label or "Parry Distance")
-                .. " drag BEGIN value=" .. tostring(getValue()))
             setFromX(input.Position.X)
         end
     end)
@@ -1976,8 +2180,6 @@ local function makeSliderRow(parent, order, opts)
         if not sliderDragging then return end
         local kind = input.UserInputType
         if kind == Enum.UserInputType.MouseButton1 or kind == Enum.UserInputType.Touch then
-            RuntimeLog.Log("CLICK", "slider " .. tostring(opts.label or "Parry Distance")
-                .. " drag END value=" .. tostring(getValue()))
             sliderDragging = false
             content.ScrollingEnabled = true
         end
@@ -1986,10 +2188,74 @@ local function makeSliderRow(parent, order, opts)
     return row, refresh
 end
 
+local function makeNumberInputRow(parent, order, label, get, set, onChanged, opts)
+    opts = opts or {}
+    local wrapped = opts.wrapLabel == true
+    local rowHeight = opts.height or (wrapped and 38 or 23)
+    local labelSize = opts.labelSize or (wrapped and 8 or 9)
+    local boxWidth = opts.boxWidth or 64
+    local minValue = opts.minValue or 0
+    local maxValue = opts.maxValue or 999
+    local row = new("Frame", {
+        Name = opts.name or label,
+        LayoutOrder = order,
+        Size = UDim2.new(1, 0, 0, rowHeight),
+        BackgroundColor3 = Theme.row,
+        BorderSizePixel = 0,
+    }, parent)
+    round(row, 5)
+
+    new("TextLabel", {
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(7, wrapped and 2 or 0),
+        Size = wrapped and UDim2.new(1, -(boxWidth + 16), 0, rowHeight - 4)
+            or UDim2.new(1, -(boxWidth + 16), 1, 0),
+        Font = Enum.Font.Gotham,
+        Text = label,
+        TextSize = labelSize,
+        TextColor3 = Theme.text,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = wrapped and Enum.TextYAlignment.Top or Enum.TextYAlignment.Center,
+        TextWrapped = wrapped,
+    }, row)
+
+    local box = new("TextBox", {
+        Size = UDim2.fromOffset(boxWidth, 16),
+        Position = UDim2.new(1, -(boxWidth + 5), 0.5, -8),
+        BackgroundColor3 = Theme.off,
+        BorderSizePixel = 0,
+        Text = tostring(get() or 0),
+        PlaceholderText = "0",
+        PlaceholderColor3 = Theme.muted,
+        ClearTextOnFocus = false,
+        Font = Enum.Font.GothamBold,
+        TextSize = 8,
+        TextColor3 = Theme.accent,
+        TextXAlignment = Enum.TextXAlignment.Center,
+    }, row)
+    round(box, 4)
+    local boxStroke = outline(box, Theme.stroke, 1)
+    boxStroke.Transparency = 0.45
+
+    local function commit()
+        local n = tonumber(box.Text)
+        if not n or n ~= n then n = get() or 0 end
+        n = math.clamp(math.floor(n), minValue, maxValue)
+        set(n)
+        box.Text = tostring(n)
+        if onChanged then onChanged(n) end
+    end
+
+    connect(box.FocusLost, function()
+        commit()
+    end)
+
+    return row
+end
+
 Loader.Step(38, "Loading Combat & Auto Parry UI...")
 
 --==== Combat ====--
-do
 local autoParryModule = makeModule(combatPage, 1, "Auto Parry", {
     toggleKey = "AutoParry",
     onToggle = function(on)
@@ -1997,49 +2263,9 @@ local autoParryModule = makeModule(combatPage, 1, "Auto Parry", {
     end,
 })
 
-local parryDistanceRow = makeSliderRow(autoParryModule.Inner, 1)
+makeSliderRow(autoParryModule.Inner, 2)
 
-local function syncAdaptiveRows()
-    if parryDistanceRow then
-        parryDistanceRow.Visible = not Config.AdaptiveRange
-    end
-    if extraHooks.adaptiveInfoRow then
-        extraHooks.adaptiveInfoRow.Visible = Config.AdaptiveRange
-        task.defer(function() autoParryModule:resize() end)
-    end
-end
-
-makeToggleRow(autoParryModule.Inner, 3, "Adaptive Range", function()
-    return Config.AdaptiveRange
-end, function(on)
-    Config.AdaptiveRange = on
-end, function(on)
-    syncAdaptiveRows()
-end)
-
-extraHooks.adaptiveInfoRow = new("Frame", {
-    Name = "AdaptiveInfo",
-    LayoutOrder = 4,
-    Size = UDim2.new(1, 0, 0, 20),
-    BackgroundColor3 = Theme.row,
-    BorderSizePixel = 0,
-    Visible = Config.AdaptiveRange,
-}, autoParryModule.Inner)
-round(extraHooks.adaptiveInfoRow, 5)
-extraHooks.adaptiveInfoLabel = new("TextLabel", {
-    BackgroundTransparency = 1,
-    Position = UDim2.fromOffset(7, 0),
-    Size = UDim2.new(1, -14, 1, 0),
-    Font = Enum.Font.GothamMedium,
-    Text = "PING --ms  FPS --  R --",
-    TextSize = 8,
-    TextColor3 = Theme.accent,
-    TextXAlignment = Enum.TextXAlignment.Left,
-    TextTruncate = Enum.TextTruncate.AtEnd,
-}, extraHooks.adaptiveInfoRow)
-syncAdaptiveRows()
-
-makeToggleRow(autoParryModule.Inner, 5, "Blatant", function()
+makeToggleRow(autoParryModule.Inner, 3, "Blatant", function()
     return Config.Blatant
 end, function(on)
     Config.Blatant = on
@@ -2055,7 +2281,7 @@ local function syncCurveMode()
     end
 end
 
-makeToggleRow(autoParryModule.Inner, 6, "Auto Curve", function()
+makeToggleRow(autoParryModule.Inner, 4, "Auto Curve", function()
     return Config.AutoCurve
 end, function(on)
     Config.AutoCurve = on
@@ -2064,86 +2290,31 @@ end, function(on)
     syncCurveMode()
 end)
 
-curveModeRow = makeDropdownRow(autoParryModule.Inner, 7, "Curve Aim", {
+curveModeRow = makeDropdownRow(autoParryModule.Inner, 5, "Curve Aim", {
     { value = "random", label = "RANDOM" },
-    { value = "nearest", label = "NEAREST" },
-    { value = "farthest", label = "FARTHEST" },
+    { value = "nearest", label = "NEAREST PLAYER" },
+    { value = "farthest", label = "FARTHEST PLAYER" },
     { value = "randomplayer", label = "RANDOM PLAYER" },
     { value = "up", label = "UP" },
+    { value = "nearestup", label = "NEAREST PLAYER + UP" },
 }, function()
     return Config.AutoCurveMode
 end, function(value)
     Config.AutoCurveMode = value
 end, {
-    triggerWidth = 64,
+    triggerWidth = 126,
     itemHeight = 21,
     format = function(value)
-        if value == "randomplayer" then return "PLAYER" end
+        if value == "nearest" then return "NEAREST PLAYER" end
+        if value == "farthest" then return "FARTHEST PLAYER" end
+        if value == "randomplayer" then return "RANDOM PLAYER" end
+        if value == "nearestup" then return "NEAREST PLAYER + UP" end
         return string.upper(tostring(value or ""))
     end,
 })
 curveModeRow.Visible = Config.AutoCurve
 
-local abilityGuardRow = nil
-local clashBreakerRow = nil
-local autoAbilityRow = nil
-local setAbilityGuardPill = nil
-local setClashBreakerPill = nil
-local setAutoAbilityPill = nil
-local function syncSmartRows()
-    local visible = not Config.SmartParry
-    if abilityGuardRow then abilityGuardRow.Visible = visible end
-    if clashBreakerRow then clashBreakerRow.Visible = visible end
-    if autoAbilityRow then autoAbilityRow.Visible = visible end
-    task.defer(function() autoParryModule:resize() end)
-end
-
-makeToggleRow(autoParryModule.Inner, 8, "SmartParry", function()
-    return Config.SmartParry
-end, function(on)
-    Config.SmartParry = on
-end, function(on)
-    if on then
-        -- SmartParry hardcodes all three helpers; keep the manual rows at
-        -- their default OFF state for whenever SmartParry is switched off.
-        Config.AbilityGuard = false
-        Config.ClashBreaker = false
-        Config.AutoAbility = false
-        if setAbilityGuardPill then setAbilityGuardPill(false) end
-        if setClashBreakerPill then setClashBreakerPill(false) end
-        if setAutoAbilityPill then setAutoAbilityPill(false) end
-    end
-    syncSmartRows()
-end)
-
-abilityGuardRow, setAbilityGuardPill = makeToggleRow(autoParryModule.Inner, 9, "Ability Guard", function()
-    return Config.AbilityGuard
-end, function(on)
-    Config.AbilityGuard = on
-end)
-
-clashBreakerRow, setClashBreakerPill = makeToggleRow(autoParryModule.Inner, 10, "Clash Breaker", function()
-    return Config.ClashBreaker
-end, function(on)
-    Config.ClashBreaker = on
-end)
-
-autoAbilityRow, setAutoAbilityPill = makeToggleRow(autoParryModule.Inner, 11, "Auto Ability", function()
-    return Config.AutoAbility
-end, function(on)
-    Config.AutoAbility = on
-end)
-
-syncSmartRows()
-
-makeToggleRow(autoParryModule.Inner, 12, "Parry Ring", function()
-    return Config.ParryRangeRing
-end, function(on)
-    Config.ParryRangeRing = on
-    if not on and extraHooks.parryRingReset then extraHooks.parryRingReset() end
-end)
-
-end
+-- Clash Spam and Hold are hardcoded in this version (no UI rows).
 
 Loader.Step(52, "Loading Player & Phase UI...")
 
@@ -2168,31 +2339,102 @@ makeSimpleToggle(playerPage, 2, "Freeze", "Freeze", function(on)
 end)
 
 do
-    -- Phase (formerly Noclip), engine ported from dbTools. The Mode dropdown
-    -- picks what Phase crosses: Walls (vertical parts only), Ground (flat
-    -- parts only) or Both (everything).
-    local phaseModule = makeModule(playerPage, 3, "Phase", {
+    -- Phase (formerly Noclip): the pill is the master switch and the dropdown
+    -- picks the pass-through mode.
+    local noclipModeRefresh = function() end
+    local noclipStatusRefresh = function() end
+
+    local noclipModule = makeModule(playerPage, 3, "Phase", {
         toggleKey = "Noclip",
+        defaultOpen = false, -- opened cleanly when Player tab becomes visible
         onToggle = function(on)
-            if not on and noclipReset then noclipReset() end
+            if on then
+                -- NONE is not a live mode: flipping the switch on falls back to
+                -- the full pass-through mode.
+                if Config.NoclipMode == "None" then
+                    Config.NoclipMode = "Both"
+                    noclipModeRefresh()
+                end
+            elseif noclipReset then
+                noclipReset()
+            end
+            if noclipStatusRefresh then noclipStatusRefresh() end
         end,
     })
-    phaseModule.Card.Name = "Phase"
-    makeDropdownRow(phaseModule.Inner, 1, "Mode", {
-        { value = "walls", label = "WALLS", short = "WALLS" },
-        { value = "ground", label = "GROUND", short = "GROUND" },
-        { value = "both", label = "BOTH", short = "BOTH" },
-    }, function()
-        return Config.PhaseMode
-    end, function(value)
-        Config.PhaseMode = value
-    end, {
-        triggerWidth = 64,
-        itemHeight = 22,
-        format = function(_, option)
-            return option and option.short or "WALLS"
+
+    -- Small header chip: the applied phase at a glance ("WALLS", "GROUND", ...).
+    local noclipChip = new("TextLabel", {
+        BackgroundTransparency = 1,
+        Position = UDim2.new(1, -78, 0, 0),
+        Size = UDim2.fromOffset(38, 25),
+        Font = Enum.Font.GothamBold,
+        Text = "OFF",
+        TextSize = 7,
+        TextColor3 = Theme.muted,
+        TextXAlignment = Enum.TextXAlignment.Right,
+        ZIndex = 3,
+    }, noclipModule.Header)
+
+    noclipStatusRefresh = function()
+        local mode = "None"
+        if Config.Noclip then
+            local selected = Config.NoclipMode
+            if selected == "Walls" or selected == "Ground" or selected == "Both" then
+                mode = selected
+            end
+        end
+        if mode == "None" then
+            noclipChip.Text = "OFF"
+            tween(noclipChip, 0.18, { TextColor3 = Theme.muted })
+        else
+            noclipChip.Text = string.upper(mode)
+            tween(noclipChip, 0.18, { TextColor3 = Theme.accent })
+        end
+    end
+
+    local function onNoclipModeSelected(value)
+        Config.NoclipMode = value
+        if value == "None" then
+            -- Picking NONE is the dbTools way of switching phase off, so mirror
+            -- it on the master pill and restore collisions immediately.
+            Config.Noclip = false
+            noclipModule.SetPill(false)
+            if noclipReset then noclipReset() end
+        end
+        noclipModeRefresh()
+        noclipStatusRefresh()
+    end
+
+    local _, modeRefresh = makeDropdownRow(
+        noclipModule.Inner,
+        1,
+        "Mode",
+        {
+            { value = "Both", label = "ALL", hint = "Walls, entities, everything" },
+            { value = "Walls", label = "WALLS", hint = "Walls and entities" },
+            { value = "Ground", label = "GROUND", hint = "Floor and terrain" },
+            { value = "None", label = "OFF", hint = "Restore collisions" },
+        },
+        function()
+            return Config.NoclipMode
         end,
-    })
+        onNoclipModeSelected,
+        { triggerWidth = 62, itemHeight = 28 }
+    )
+    noclipModeRefresh = modeRefresh
+
+    noclipModeRefresh()
+    noclipStatusRefresh()
+
+    if tabs and tabs.Player then
+        tabs.Player.OnShow = function()
+            if not noclipModule.Open then
+                noclipModule:setOpen(true)
+            else
+                task.defer(function() noclipModule:resize() end)
+            end
+        end
+    end
 end
 
 do
@@ -2206,27 +2448,57 @@ do
             if on and autoRejoinForce then autoRejoinForce() end
         end,
     })
-    makeDropdownRow(rejoinModule.Inner, 1, "Mode", {
-        { value = "exact", label = "EXACT SERVER", short = "EXACT" },
-        { value = "new", label = "NEW SERVER", short = "NEW" },
-    }, function()
-        return Config.AutoRejoinMode
-    end, function(value)
-        Config.AutoRejoinMode = value
-    end, {
-        triggerWidth = 64,
-        itemHeight = 22,
-        format = function(_, option)
-            return option and option.short or "EXACT"
-        end,
-    })
+
+    local function makeRejoinSection(order, title)
+        local section = new("Frame", {
+            Name = "Section_" .. title,
+            LayoutOrder = order,
+            Size = UDim2.new(1, 0, 0, 18),
+            BackgroundColor3 = Theme.header,
+            BorderSizePixel = 0,
+        }, rejoinModule.Inner)
+        round(section, 4)
+        new("TextLabel", {
+            BackgroundTransparency = 1,
+            Position = UDim2.fromOffset(7, 0),
+            Size = UDim2.new(1, -14, 1, 0),
+            Font = Enum.Font.GothamBold,
+            Text = title,
+            TextSize = 8,
+            TextColor3 = Theme.accent,
+            TextXAlignment = Enum.TextXAlignment.Left,
+        }, section)
+        return section
+    end
+
+    local function makeRejoinOnOff(order, label, get, set, onChanged, opts)
+        opts = opts or {}
+        opts.triggerWidth = opts.triggerWidth or 52
+        opts.itemHeight = opts.itemHeight or 22
+        opts.format = function(value)
+            return value and "ON" or "OFF"
+        end
+        return makeDropdownRow(rejoinModule.Inner, order, label, {
+            { value = false, label = "OFF" },
+            { value = true, label = "ON" },
+        }, function()
+            return get() == true
+        end, function(value)
+            set(value == true)
+            if onChanged then onChanged(value == true) end
+        end, opts)
+    end
 
     -- Activate after duration: when ON, AutoRejoin starts a countdown as soon
     -- as AutoRejoin is enabled. When the countdown ends, the selected mode
-    -- (Exact or New server) runs. All three fields default to 0.
+    -- (Exact or New server) runs.
     local delayRows = {}
     local minPlayerRow = nil
     local minWinRow = nil
+    local latencyRow = nil
+    local latencyHint = nil
+    local sourceSection = nil
+    local sourceRow = nil
     local function syncRejoinRows()
         local on = Config.AutoRejoinDelayOn == true
         for _, row in ipairs(delayRows) do
@@ -2238,29 +2510,67 @@ do
         if minWinRow then
             minWinRow.Visible = Config.AutoRejoinMinWinsOn == true
         end
+        if latencyRow then
+            latencyRow.Visible = Config.AutoRejoinLatencyOn == true
+        end
+        if latencyHint then
+            latencyHint.Visible = Config.AutoRejoinLatencyOn == true
+        end
+        local showSource = Config.AutoRejoinMode == "new"
+        if sourceSection then sourceSection.Visible = showSource end
+        if sourceRow then sourceRow.Visible = showSource end
         rejoinModule:resize()
     end
 
-    makeDropdownRow(rejoinModule.Inner, 2, "Activate after duration", {
-        { value = false, label = "OFF" },
-        { value = true, label = "ON" },
+    makeRejoinSection(1, "SERVER")
+    makeDropdownRow(rejoinModule.Inner, 2, "Mode", {
+        { value = "exact", label = "EXACT SERVER", short = "EXACT" },
+        { value = "new", label = "NEW SERVER", short = "NEW" },
     }, function()
+        return Config.AutoRejoinMode
+    end, function(value)
+        Config.AutoRejoinMode = value
+        syncRejoinRows()
+    end, {
+        triggerWidth = 64,
+        itemHeight = 22,
+        format = function(_, option)
+            return option and option.short or "EXACT"
+        end,
+    })
+
+    -- Server list source for New mode: the game's own list or the public
+    -- fallback list. Only shown when Mode is NEW SERVER.
+    sourceSection = makeRejoinSection(3, "NEW SERVER LIST")
+    sourceRow = makeDropdownRow(rejoinModule.Inner, 4, "Server list", {
+        { value = "ingame", label = "IN-GAME LIST", short = "IN-GAME" },
+        { value = "public", label = "PUBLIC FALLBACK", short = "PUBLIC" },
+    }, function()
+        return Config.AutoRejoinServerList
+    end, function(value)
+        Config.AutoRejoinServerList = value
+    end, {
+        triggerWidth = 64,
+        itemHeight = 22,
+        format = function(_, option)
+            return option and option.short or "IN-GAME"
+        end,
+    })
+
+    makeRejoinSection(5, "ACTIVATE AFTER DURATION")
+    makeRejoinOnOff(6, "Activate after duration", function()
         return Config.AutoRejoinDelayOn == true
     end, function(value)
-        Config.AutoRejoinDelayOn = value == true
+        Config.AutoRejoinDelayOn = value
+    end, function(value)
         syncRejoinRows()
-        if value == true and Config.AutoRejoin and autoRejoinForce then
+        if value and Config.AutoRejoin and autoRejoinForce then
             autoRejoinForce()
         end
     end, {
-        triggerWidth = 52,
-        itemHeight = 22,
         rowHeight = 34,
         wrapLabel = true,
         labelSize = 8,
-        format = function(value)
-            return value and "ON" or "OFF"
-        end,
     })
 
     local function delayFieldChanged()
@@ -2269,33 +2579,34 @@ do
         end
     end
 
-    delayRows[1] = makeNumberInputRow(rejoinModule.Inner, 3, "Hours:", function()
+    delayRows[1] = makeNumberInputRow(rejoinModule.Inner, 7, "Hours:", function()
         return Config.AutoRejoinHours
     end, function(value)
         Config.AutoRejoinHours = value
     end, delayFieldChanged)
-    delayRows[2] = makeNumberInputRow(rejoinModule.Inner, 4, "Minutes:", function()
+    delayRows[2] = makeNumberInputRow(rejoinModule.Inner, 8, "Minutes:", function()
         return Config.AutoRejoinMinutes
     end, function(value)
         Config.AutoRejoinMinutes = value
     end, delayFieldChanged)
-    delayRows[3] = makeNumberInputRow(rejoinModule.Inner, 5, "Seconds:", function()
+    delayRows[3] = makeNumberInputRow(rejoinModule.Inner, 9, "Seconds:", function()
         return Config.AutoRejoinSeconds
     end, function(value)
         Config.AutoRejoinSeconds = value
     end, delayFieldChanged)
 
-    makeToggleRow(rejoinModule.Inner, 6, "Player amount", function()
+    makeRejoinSection(10, "REJOIN CONDITIONS (PRIORITY)")
+    makeRejoinOnOff(11, "Player amount", function()
         return Config.AutoRejoinMinPlayersOn == true
-    end, function(on)
-        Config.AutoRejoinMinPlayersOn = on == true
+    end, function(value)
+        Config.AutoRejoinMinPlayersOn = value
     end, function()
         syncRejoinRows()
     end)
 
-    minPlayerRow = makeSliderRow(rejoinModule.Inner, 7, {
+    minPlayerRow = makeSliderRow(rejoinModule.Inner, 12, {
         name = "MinimumPlayers",
-        label = "Minimum player amount (PRIORITY)",
+        label = "Minimum player amount",
         min = 1,
         max = 10,
         wrapLabel = true,
@@ -2311,16 +2622,16 @@ do
         end,
     })
 
-    makeToggleRow(rejoinModule.Inner, 8, "Player wins", function()
+    makeRejoinOnOff(13, "Player wins", function()
         return Config.AutoRejoinMinWinsOn == true
-    end, function(on)
-        Config.AutoRejoinMinWinsOn = on == true
+    end, function(value)
+        Config.AutoRejoinMinWinsOn = value
     end, function()
         syncRejoinRows()
     end)
 
-    minWinRow = makeNumberInputRow(rejoinModule.Inner, 9, "Minimum wins (PRIORITY)", function()
-        return math.clamp(math.floor(tonumber(Config.AutoRejoinMinWins) or 1000), 1, 999999)
+    minWinRow = makeNumberInputRow(rejoinModule.Inner, 14, "Minimum wins", function()
+        return math.clamp(math.floor(tonumber(Config.AutoRejoinMinWins) or 1500), 1, 999999)
     end, function(value)
         Config.AutoRejoinMinWins = math.clamp(math.floor(value), 1, 999999)
     end, nil, {
@@ -2332,6 +2643,39 @@ do
         minValue = 1,
         maxValue = 999999,
     })
+
+    makeRejoinOnOff(15, "Latency (ms)", function()
+        return Config.AutoRejoinLatencyOn == true
+    end, function(value)
+        Config.AutoRejoinLatencyOn = value
+    end, function()
+        syncRejoinRows()
+    end)
+
+    latencyRow = makeNumberInputRow(rejoinModule.Inner, 16, "Max latency (ms)", function()
+        return math.clamp(math.floor(tonumber(Config.AutoRejoinMaxLatency) or 200), 0, 999999999)
+    end, function(value)
+        Config.AutoRejoinMaxLatency = math.clamp(math.floor(value), 0, 999999999)
+    end, nil, {
+        name = "MaximumLatency",
+        wrapLabel = true,
+        height = 38,
+        labelSize = 8,
+        boxWidth = 70,
+        minValue = 0,
+        maxValue = 999999999,
+    })
+    latencyHint = new("TextLabel", {
+        Name = "LatencyHint",
+        LayoutOrder = 17,
+        Size = UDim2.new(1, 0, 0, 14),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.Gotham,
+        Text = "60s above limit triggers rejoin.",
+        TextSize = 8,
+        TextColor3 = Theme.muted,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, rejoinModule.Inner)
     syncRejoinRows()
 end
 
@@ -2345,20 +2689,11 @@ do
             if not on and autoWalkReset then autoWalkReset() end
         end,
     })
-    makeDropdownRow(autoWalkModule.Inner, 1, "Follow Ball", {
-        { value = false, label = "OFF" },
-        { value = true, label = "FOLLOW BALL" },
-    }, function()
+    makeToggleRow(autoWalkModule.Inner, 1, "Follow Ball", function()
         return Config.FollowBall
-    end, function(value)
-        Config.FollowBall = value
-    end, {
-        triggerWidth = 64,
-        itemHeight = 22,
-        format = function(value)
-            return value and "ON" or "OFF"
-        end,
-    })
+    end, function(on)
+        Config.FollowBall = on == true
+    end)
 end
 
 do
@@ -2443,17 +2778,7 @@ yLockStepperRefresh = yStepperRefresh
 
 --==== Other ====--
 makeSimpleToggle(otherPage, 1, "Name Tags", "NameTags", function(on)
-    if on then
-        if nameTagsRefresh then nameTagsRefresh() end
-    elseif nameTagsReset then
-        nameTagsReset()
-    end
-end)
-
-makeSimpleToggle(otherPage, 4, "Auto Play", "AutoPlay")
-
-makeSimpleToggle(otherPage, 5, "Disable 3D", "Disable3D", function(on)
-    if disable3DApply then disable3DApply(on) end
+    if not on and nameTagsReset then nameTagsReset() end
 end)
 
 local playersModule = makeModule(otherPage, 2, "Players", {})
@@ -2610,31 +2935,21 @@ refreshPositionsUI = function()
             TextXAlignment = Enum.TextXAlignment.Left,
         }, row)
 
-        local active = activePosition == saved
         local tp = new("TextButton", {
             Size = UDim2.fromOffset(30, 16),
             Position = UDim2.new(1, -55, 0.5, -8),
-            BackgroundColor3 = active and Theme.accent or Theme.on,
+            BackgroundColor3 = Theme.on,
             BorderSizePixel = 0,
             AutoButtonColor = false,
-            Text = active and "ON" or "TP",
+            Text = "TP",
             Font = Enum.Font.GothamBold,
             TextSize = 8,
             TextColor3 = Theme.bg,
         }, row)
         round(tp, 3)
         connect(tp.MouseButton1Click, function()
-            -- First click starts teleporting to this saved spot every frame;
-            -- clicking the same row again stops it. Clicking another row
-            -- switches the lock to that position.
-            if activePosition == saved then
-                activePosition = nil
-            else
-                activePosition = saved
-                local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-                if root then root.CFrame = saved.cf end
-            end
-            refreshPositionsUI()
+            local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+            if root then root.CFrame = saved.cf end
         end)
 
         local remove = new("TextButton", {
@@ -2650,7 +2965,6 @@ refreshPositionsUI = function()
         }, row)
         round(remove, 3)
         connect(remove.MouseButton1Click, function()
-            if activePosition == saved then activePosition = nil end
             table.remove(savedPositions, index)
             refreshPositionsUI()
         end)
@@ -2683,6 +2997,7 @@ Loader.Step(76, "Binding input & ball detection...")
 --==== Input: mobile-safe parry tap ====--
 -- Sends real touch input on phones/tablets (never synthetic mouse/keyboard,
 -- which makes Roblox/game switch the mobile HUD to the PC layout).
+RuntimeLog.Log("SECTION", "Input/parry button setup begin")
 local IS_TOUCH_DEVICE = false
 do
     local ok, plat = pcall(function() return UserInputService:GetPlatform() end)
@@ -2694,6 +3009,7 @@ do
         IS_TOUCH_DEVICE = UserInputService.TouchEnabled and not UserInputService.MouseEnabled
     end
 end
+RuntimeLog.Log("INPUT", "IS_TOUCH_DEVICE=" .. tostring(IS_TOUCH_DEVICE))
 
 --==== Mobile camera-touch guard ====--
 -- Injected taps are real touches. If one lands while the player is dragging
@@ -2883,7 +3199,6 @@ local PARRY_BUTTON_NAMES = {
 }
 local parryButton, parryButtonNextScan = nil, 0
 local cdButton, cdButtonNextScan = nil, 0
-local parryDeepScanAt = 0
 
 local function scoreParryButton(d)
     if not d:IsA("GuiButton") then return 0 end
@@ -2910,10 +3225,7 @@ local function scanParryButton()
     if ib then
         for _, d in ipairs(ib:GetDescendants()) do consider(d) end
     end
-    if not best and os.clock() >= parryDeepScanAt then
-        -- Deep scan is heavy, so it runs at most once every 10 seconds and
-        -- only while the button has not been found yet.
-        parryDeepScanAt = os.clock() + 10
+    if not best then
         for _, d in ipairs(pg:GetDescendants()) do consider(d) end
     end
     return best
@@ -2967,11 +3279,19 @@ local function refreshGuiButtons(now)
     if (not parryButton or not parryButton.Parent or not parryButton.Visible)
         and now >= parryButtonNextScan then
         parryButtonNextScan = now + 2
+        local scanStart = os.clock()
         parryButton = scanParryButton()
+        RuntimeLog.Log("INPUT", string.format("scanParryButton found=%s cost=%.4fs",
+            tostring(parryButton and parryButton:GetFullName() or "nil"),
+            os.clock() - scanStart))
     end
     if (not cdButton or not cdButton.Parent) and now >= cdButtonNextScan then
         cdButtonNextScan = now + 1.5
+        local scanStart = os.clock()
         cdButton = scanCooldownButton()
+        RuntimeLog.Log("INPUT", string.format("scanCooldownButton found=%s cost=%.4fs",
+            tostring(cdButton and cdButton:GetFullName() or "nil"),
+            os.clock() - scanStart))
     end
 end
 
@@ -3117,90 +3437,12 @@ local function parryClick(priority)
     end
 end
 
---==== Live RoundSettings timings ====--
--- The game keeps round timings and speed limits as attributes on
--- ReplicatedStorage.RoundSettings.Configuration. Read that instance directly
--- (no require) so loading can never yield on the game's module dependency
--- chain, while still following live round changes.
-local LIVE_TIMING_DEFAULTS = {
-    BallDeflectCooldown = 1.3,
-    BallDeflectBlockTime = 0.7,
-    BallMaxSpeed = 400,
-    MinBallSpeedCap = 12000,
-    BallSpeedCapMult = 30,
-}
-local roundSettingsConfig = nil
-local roundSettingsNextTry = 0
-local liveTimingsNextRefresh = 0
-local liveTimings = {
-    DeflectCooldown = LIVE_TIMING_DEFAULTS.BallDeflectCooldown,
-    DeflectBlockTime = LIVE_TIMING_DEFAULTS.BallDeflectBlockTime,
-    BallMaxSpeed = LIVE_TIMING_DEFAULTS.BallMaxSpeed,
-    BallSpeedCap = LIVE_TIMING_DEFAULTS.MinBallSpeedCap,
-}
-local MAX_BALL_SPEED = LIVE_TIMING_DEFAULTS.MinBallSpeedCap
-
-local function ensureRoundSettings(now)
-    if roundSettingsConfig then return true end
-    if now < roundSettingsNextTry then return false end
-    roundSettingsNextTry = now + 2
-    local module = ReplicatedStorage:FindFirstChild("RoundSettings")
-    if not module then return false end
-    roundSettingsConfig = module:FindFirstChild("Configuration") or module
-    liveTimingsNextRefresh = 0
-    return true
-end
-
-local function roundSettingNumber(name, fallback, requirePositive)
-    if roundSettingsConfig then
-        local ok, value = pcall(function() return roundSettingsConfig:GetAttribute(name) end)
-        if ok and type(value) == "number" and value == value
-            and value >= 0 and (not requirePositive or value > 0) then
-            return value
-        end
-    end
-    return fallback
-end
-
-local function refreshLiveTimings(now, force)
-    now = now or os.clock()
-    if not force and now < liveTimingsNextRefresh then return liveTimings end
-    liveTimingsNextRefresh = now + 0.25
-    if ensureRoundSettings(now) then
-        liveTimings.DeflectCooldown = roundSettingNumber(
-            "BallDeflectCooldown",
-            LIVE_TIMING_DEFAULTS.BallDeflectCooldown,
-            true
-        )
-        liveTimings.DeflectBlockTime = roundSettingNumber(
-            "BallDeflectBlockTime",
-            LIVE_TIMING_DEFAULTS.BallDeflectBlockTime,
-            false
-        )
-        liveTimings.BallMaxSpeed = roundSettingNumber(
-            "BallMaxSpeed",
-            LIVE_TIMING_DEFAULTS.BallMaxSpeed,
-            true
-        )
-    else
-        liveTimings.DeflectCooldown = LIVE_TIMING_DEFAULTS.BallDeflectCooldown
-        liveTimings.DeflectBlockTime = LIVE_TIMING_DEFAULTS.BallDeflectBlockTime
-        liveTimings.BallMaxSpeed = LIVE_TIMING_DEFAULTS.BallMaxSpeed
-    end
-    liveTimings.BallSpeedCap = math.max(
-        LIVE_TIMING_DEFAULTS.MinBallSpeedCap,
-        liveTimings.BallMaxSpeed * LIVE_TIMING_DEFAULTS.BallSpeedCapMult
-    )
-    MAX_BALL_SPEED = liveTimings.BallSpeedCap
-    return liveTimings
-end
-
-refreshLiveTimings(0, true)
-
 --==== Detection core (self-contained, ported from the autoparry.lua logic) ====--
+RuntimeLog.Log("SECTION", "Detection core begin")
 local BALL_NAME = "Part"
 local SAMPLE_COUNT = 10
 local VELOCITY_WINDOW = 0.09
+local MAX_BALL_SPEED = 12000
 local HORIZON = 0.35
 local SIM_RATE = 240
 local SIM_DT = 1 / SIM_RATE
@@ -3225,20 +3467,6 @@ local MIN_MOVING_SPEED = 1
 local CURVE_RADIUS_BOOST = 1.35
 local CURVE_THRESHOLD = 800
 local BLANT_MIN_SPEED = 2
-local REFIRE_FLOOR = 0.2
--- Clash tuning (hardcoded, no UI). The normal engine stays precise; these
--- add a fast close-range clash path from basicAP and stizzyAP.
-local CLASH_HOLD = 0.85 -- hold window after a close deflect (seconds)
-local CLASH_REFIRE = 0.1 -- shorter refire floor inside a real close clash
-local CLASH_FAST_RANGE = 5 -- clash radius + this = fast clash range
-local CLASH_URGENT_RANGE = 3 -- clash radius + this = urgent hold range
-local CLASH_FAST_SPEED = 150 -- ball speed that counts as "very fast"
-local CLASH_POST_DEFLECT = 0.75 -- short window after our own deflect
-local CLASH_CATCH_MAX_TTI = 0.25 -- max time to impact for the clash catch
-local CLASH_CATCH_MIN_CLOSING = 20 -- min closing speed for the clash catch
-local CLASH_NEAREST_PLAYER = 30 -- close clash needs an opponent this close
-local CLASH_RECENT_COUNT = 2 -- deflects needed in the recent window
-local CLASH_RECENT_WINDOW = 2.5 -- recent deflect window (seconds)
 
 local function isFiniteVector(v)
     return typeof(v) == "Vector3"
@@ -3257,8 +3485,6 @@ local function clampMagnitude(v, maxMag)
 end
 
 --==== Target helpers (fallback when the ball module hook is unavailable) ====--
-local entries = {}
-
 local function isTargeted()
     local character = LocalPlayer.Character
     if not character then return false end
@@ -3278,6 +3504,7 @@ local function isTargeted()
 end
 
 --==== Ball entries ====--
+local entries = {}
 
 local function newEntry(body)
     return {
@@ -3292,6 +3519,7 @@ local function newEntry(body)
         LastTrackAt = 0,
         LastTrackFromHook = false,
         HookTime = -math.huge,
+        HookFirstSeen = nil,
         -- fallback position tracker
         Samples = {},
         Head = 0,
@@ -3387,11 +3615,16 @@ end
 -- Hooks the game's ball render function so TargetUserId/Position/Velocity/
 -- isPhasingThrough are read directly. Wrapped in pcalls and shared through _G
 -- so reloading this script never stacks hooks.
+RuntimeLog.Log("SECTION", "Ball module hook: begin")
 local HOOK_KEY = "__AutoParryScratchV2_BallHook"
 local hookShared = rawget(_G, HOOK_KEY)
 if type(hookShared) ~= "table" then
     hookShared = { Handler = nil, Target = nil, Wrapper = nil }
     rawset(_G, HOOK_KEY, hookShared)
+    RuntimeLog.Log("HOOK", "created shared hook table")
+else
+    RuntimeLog.Log("HOOK", "reusing shared hook table; installed="
+        .. tostring(hookShared.Target ~= nil))
 end
 
 local function hookInstalled()
@@ -3400,20 +3633,99 @@ local function hookInstalled()
         and target.Render == hookShared.Wrapper
 end
 
+-- Arceus X's debug.getupvalue is value-only (returns the value as the first
+-- result), while standard Lua returns name, value. Normalize both forms.
 local function findRenderTable(module)
-    local function search(t)
-        if type(t) ~= "table" then return nil end
-        if type(t.Render) == "function" then return t end
-        for _, v in pairs(t) do
-            if type(v) == "table" and type(v.Render) == "function" then return v end
+    local function packResults(...)
+        return { n = select("#", ...), ... }
+    end
+
+    local function readUpvalue(getUpvalue, fn, index)
+        local r = packResults(pcall(getUpvalue, fn, index))
+        if not r[1] then return false, nil, nil, r[2] end
+        local first, second = r[2], r[3]
+        if first == nil then return true, nil, nil, nil end
+        if type(first) == "string" then
+            return true, first, second, nil
         end
+        if r.n >= 3 and second ~= nil then
+            return true, tostring(first), second, nil
+        end
+        return true, "(unnamed)", first, nil
+    end
+
+    local function tableWithRender(t)
+        if type(t) ~= "table" then return nil, nil end
+        -- rawget avoids touching unknown metatables on game-owned tables.
+        local ok, render = pcall(rawget, t, "Render")
+        if ok and type(render) == "function" then return t, "self" end
+        -- Fallback: one level inside the table, matching the original hook
+        -- scanner (an upvalue container can hold the Render table as a child).
+        local foundChild, foundKey = nil, nil
+        pcall(function()
+            for key, child in pairs(t) do
+                if type(child) == "table" then
+                    local okChild, childRender = pcall(rawget, child, "Render")
+                    if okChild and type(childRender) == "function" then
+                        foundChild, foundKey = child, key
+                        return
+                    end
+                end
+            end
+        end)
+        if foundChild then return foundChild, "child " .. tostring(foundKey) end
+        return nil, nil
+    end
+
+    RuntimeLog.Log("HOOK", "findRenderTable BEGIN moduleType=" .. type(module))
+    local own = tableWithRender(module)
+    if own then
+        RuntimeLog.Log("HOOK", "findRenderTable MATCH module table")
+        return own
+    end
+    if type(module) ~= "function" then
+        RuntimeLog.Log("HOOK", "findRenderTable module not table/function")
         return nil
     end
-    local ok, up = pcall(debug.getupvalues, module)
-    return (ok and search(up)) or search(module)
+
+    -- Read upvalues one at a time with debug.getupvalue instead of
+    -- debug.getupvalues + pairs. This is the method proven safe by
+    -- CBN_HookProbeLog (candidate 1, upvalue 4 holds the Render table).
+    local hasGetUpvalue, getUpvalue = pcall(function()
+        return debug and debug.getupvalue
+    end)
+    if not hasGetUpvalue or type(getUpvalue) ~= "function" then
+        RuntimeLog.Log("HOOK", "findRenderTable debug.getupvalue unavailable")
+        return nil
+    end
+
+    for i = 1, 256 do
+        RuntimeLog.Log("HOOK", "findRenderTable upvalue " .. i .. " read BEGIN")
+        local okUp, upName, upValue, readErr = readUpvalue(getUpvalue, module, i)
+        if not okUp then
+            RuntimeLog.Log("HOOK", "findRenderTable upvalue " .. i
+                .. " ERROR " .. tostring(readErr))
+            break
+        end
+        if upName == nil then
+            RuntimeLog.Log("HOOK", "findRenderTable upvalue scan END at " .. i)
+            break
+        end
+        RuntimeLog.Log("HOOK", "findRenderTable upvalue " .. i
+            .. " name=" .. tostring(upName) .. " type=" .. type(upValue))
+        local target, how = tableWithRender(upValue)
+        if target then
+            RuntimeLog.Log("HOOK", "findRenderTable MATCH upvalue " .. i
+                .. " (" .. tostring(upName) .. ") via " .. tostring(how))
+            return target
+        end
+    end
+    RuntimeLog.Log("HOOK", "findRenderTable scan exhausted")
+    return nil
 end
 
 local function candidateBallModules()
+    local scanStart = os.clock()
     local list, seen = {}, {}
     local function add(inst)
         if typeof(inst) ~= "Instance" then return end
@@ -3423,109 +3735,160 @@ local function candidateBallModules()
         seen[inst] = true
         list[#list + 1] = inst
     end
-    local function scan(iter, source)
-        if type(iter) ~= "table" then
-            RuntimeLog.Log("HOOK", "candidates: " .. source .. " not a table")
-            return
-        end
-        local scanBegan = os.clock()
-        RuntimeLog.Log("HOOK", "candidates: " .. source .. " count=" .. tostring(#iter))
-        for i = 1, #iter do
-            add(iter[i])
-            if i % 40 == 0 then task.wait() end
-        end
-        RuntimeLog.Log("HOOK", string.format("candidates: %s DONE list=%d cost=%.3fs",
-            source, #list, os.clock() - scanBegan))
-    end
-    RuntimeLog.Log("HOOK", "candidates: getnilinstances BEGIN")
-    pcall(function()
-        if type(getnilinstances) ~= "function" then
-            RuntimeLog.Log("HOOK", "candidates: getnilinstances unavailable")
-            return
-        end
-        scan(getnilinstances(), "getnilinstances")
-    end)
-    if #list == 0 then
-        RuntimeLog.Log("HOOK", "candidates: getloadedmodules BEGIN")
-        pcall(function()
-            if type(getloadedmodules) ~= "function" then
-                RuntimeLog.Log("HOOK", "candidates: getloadedmodules unavailable")
-                return
+    local okReg, reg = pcall(getreg)
+    RuntimeLog.Log("HOOK", "candidate scan BEGIN getregOk=" .. tostring(okReg)
+        .. " regType=" .. type(reg))
+    if okReg and type(reg) == "table" then
+        local containerCount = 0
+        for _, container in pairs(reg) do
+            if type(container) == "table" then
+                containerCount = containerCount + 1
+                for _, item in pairs(container) do
+                    if typeof(item) == "Instance" and not item.Parent then
+                        add(item)
+                    end
+                end
             end
-            scan(getloadedmodules(), "getloadedmodules")
-        end)
+        end
+        RuntimeLog.Log("HOOK", "candidate scan getreg containers=" .. containerCount
+            .. " found=" .. #list .. " cost=" .. string.format("%.4fs", os.clock() - scanStart))
     end
-    if #list == 0 then
-        RuntimeLog.Log("HOOK", "candidates: ReplicatedStorage:GetDescendants BEGIN")
-        pcall(function()
-            scan(ReplicatedStorage:GetDescendants(), "ReplicatedStorage")
-        end)
-    end
-    if #list == 0 then
-        RuntimeLog.Log("HOOK", "candidates: PlayerScripts:GetDescendants BEGIN")
-        pcall(function()
-            local ps = LocalPlayer:FindFirstChild("PlayerScripts")
-            if ps then scan(ps:GetDescendants(), "PlayerScripts") end
-        end)
-    end
+    pcall(function()
+        for _, d in ipairs(ReplicatedStorage:GetDescendants()) do add(d) end
+    end)
+    RuntimeLog.Log("HOOK", "candidate scan ReplicatedStorage found=" .. #list
+        .. " cost=" .. string.format("%.4fs", os.clock() - scanStart))
+    pcall(function()
+        local ps = LocalPlayer:FindFirstChild("PlayerScripts")
+        if ps then
+            for _, d in ipairs(ps:GetDescendants()) do add(d) end
+        end
+    end)
     for i, c in ipairs(list) do
         RuntimeLog.Log("HOOK", string.format("candidate %d/%d name=%s full=%s",
-            i, #list, tostring(c.Name), tostring(c.FullName)))
+            i, #list, tostring(c.Name), tostring(c:GetFullName())))
     end
+    RuntimeLog.Log("HOOK", string.format("candidate scan DONE list=%d cost=%.4fs",
+        #list, os.clock() - scanStart))
     return list
 end
 
+local function installBallHookCandidate(candidate)
+    local fullName = tostring(candidate)
+    pcall(function() fullName = candidate:GetFullName() end)
+    local reqStart = os.clock()
+    RuntimeLog.Log("HOOK", "require BEGIN " .. fullName)
+    local ok, module = pcall(require, candidate)
+    RuntimeLog.Log("HOOK", string.format("require END ok=%s moduleType=%s cost=%.4fs err=%s",
+        tostring(ok), type(module), os.clock() - reqStart,
+        ok and "-" or tostring(module)))
+    if not ok then return false end
+    local findStart = os.clock()
+    local target = findRenderTable(module)
+    RuntimeLog.Log("HOOK", string.format("findRenderTable found=%s cost=%.4fs",
+        tostring(target ~= nil), os.clock() - findStart))
+    if target and type(target.Render) == "function"
+        and target.Render ~= hookShared.Wrapper then
+        local original = target.Render
+        local function wrapper(state)
+            local handler = hookShared.Handler
+            if type(handler) == "function" then
+                local okHandler, handlerErr = pcall(handler, state)
+                if not okHandler then
+                    RuntimeLog.Error("hook handler", handlerErr)
+                end
+            end
+            return original(state)
+        end
+        RuntimeLog.Log("HOOK", "hook WRITE Render BEGIN on " .. fullName)
+        local okWrite, writeErr = pcall(function()
+            target.Render = wrapper
+        end)
+        RuntimeLog.Log("HOOK", "hook WRITE Render END ok=" .. tostring(okWrite)
+            .. " err=" .. tostring(writeErr))
+        if okWrite then
+            hookShared.Target = target
+            hookShared.Wrapper = wrapper
+            RuntimeLog.Log("HOOK", "hook INSTALLED on " .. fullName)
+            return true
+        end
+    end
+    RuntimeLog.Log("HOOK", "candidate rejected (no usable Render): " .. fullName)
+    return false
+end
+
 local function installBallHook()
-    RuntimeLog.Log("HOOK", "installBallHook entered; installed="
-        .. tostring(hookInstalled()) .. " busy=" .. tostring(hookShared.Busy))
     if hookInstalled() then return true end
-    if hookShared.Busy then return false end
-    hookShared.Busy = true
+    for _, candidate in ipairs(candidateBallModules()) do
+        if installBallHookCandidate(candidate) then return true end
+    end
+    return false
+end
+
+-- Smooth ball hook loading: scan and require one candidate at a time in a
+-- separate task. The whole load must finish inside 5 seconds, so the loop
+-- stops at the 4.7 second deadline and keeps the fallback scan running.
+local function startBallHookLoader()
+    RuntimeLog.Log("HOOK", "startBallHookLoader called; alreadyInstalled="
+        .. tostring(hookInstalled()))
     task.spawn(function()
-        task.wait()
-        pcall(function()
-            local okList, list = pcall(candidateBallModules)
-            RuntimeLog.Log("HOOK", "candidate scan done ok=" .. tostring(okList)
-                .. " count=" .. tostring(okList and type(list) == "table" and #list or -1))
-            if not okList or type(list) ~= "table" then return end
-            for i, candidate in ipairs(list) do
-                if not running or hookInstalled() then break end
-                RuntimeLog.Log("HOOK", string.format("require %d/%d BEGIN %s",
-                    i, #list, tostring(candidate.FullName)))
-                local reqBegan = os.clock()
-                local ok, module = pcall(require, candidate)
-                RuntimeLog.Log("HOOK", string.format("require %d/%d END ok=%s type=%s cost=%.3fs err=%s",
-                    i, #list, tostring(ok), type(module), os.clock() - reqBegan,
-                    ok and "-" or tostring(module)))
-                if ok and running then
-                    local findBegan = os.clock()
-                    local target = findRenderTable(module)
-                    RuntimeLog.Log("HOOK", string.format("findRenderTable %d/%d found=%s cost=%.3fs",
-                        i, #list, tostring(target ~= nil), os.clock() - findBegan))
-                    if target and type(target.Render) == "function"
-                        and target.Render ~= hookShared.Wrapper then
-                        local original = target.Render
-                        local function wrapper(state)
-                            local handler = hookShared.Handler
-                            if type(handler) == "function" then
-                                pcall(handler, state)
-                            end
-                            return original(state)
-                        end
-                        target.Render = wrapper
-                        hookShared.Target = target
-                        hookShared.Wrapper = wrapper
-                        RuntimeLog.Log("HOOK", "hook INSTALLED on " .. tostring(candidate.FullName))
+        local started = os.clock()
+        local deadline = started + 4.7
+        local tried = {}
+        local candidates = nil
+        local candidateIndex = 1
+        local nextScan = started + 0.6
+        RuntimeLog.Log("HOOK", "loader task started; deadline=+4.7s")
+        while running and not hookInstalled() do
+            local now = os.clock()
+            if now >= deadline then
+                RuntimeLog.Log("HOOK", "loader deadline reached; installed=false")
+                break
+            end
+            if not candidates then
+                if now < nextScan then
+                    RuntimeLog.Log("HOOK", string.format("loader wait %.3fs for next scan",
+                        nextScan - now))
+                    task.wait(math.min(nextScan - now, deadline - now))
+                else
+                    candidates = candidateBallModules()
+                    candidateIndex = 1
+                end
+            end
+            if candidates then
+                while candidateIndex <= #candidates
+                    and tried[candidates[candidateIndex]] do
+                    candidateIndex = candidateIndex + 1
+                end
+                if candidateIndex <= #candidates then
+                    local candidate = candidates[candidateIndex]
+                    candidateIndex = candidateIndex + 1
+                    tried[candidate] = true
+                    RuntimeLog.Log("HOOK", "loader trying candidate "
+                        .. tostring(candidate))
+                    installBallHookCandidate(candidate)
+                    if hookInstalled() then
+                        RuntimeLog.Log("HOOK", "loader success; installed=true")
                         break
                     end
+                    local remaining = deadline - os.clock()
+                    if remaining > 0 then
+                        task.wait(math.min(0.2, remaining))
+                    end
+                else
+                    candidates = nil
+                    nextScan = os.clock() + 0.5
+                    RuntimeLog.Log("HOOK", "loader exhausted candidate list; rescan in 0.5s")
+                    local remaining = deadline - os.clock()
+                    if remaining > 0 then
+                        task.wait(math.min(0.2, remaining))
+                    end
                 end
-                task.wait()
             end
-        end)
-        hookShared.Busy = false
-        RuntimeLog.Log("HOOK", "install worker done; installed=" .. tostring(hookInstalled()))
+        end
+        RuntimeLog.Log("HOOK", string.format("loader task exited; installed=%s cost=%.3fs",
+            tostring(hookInstalled()), os.clock() - started))
     end)
-    return hookInstalled()
 end
 
 --==== Velocity tracking ====--
@@ -3590,9 +3953,8 @@ local function handleBallState(state)
     local now = os.clock()
     local e = getEntry(body)
     e.HookTime = now
+    if not e.HookFirstSeen then e.HookFirstSeen = now end
     e.Phasing = state.isPhasingThrough == true
-    hookShared.BallBody = body
-    hookShared.BallSeenAt = now
 
     local ownerId = tonumber(state.TargetUserId)
     if ownerId ~= nil then
@@ -3613,6 +3975,9 @@ local function handleBallState(state)
         local vel = state.Velocity
         if typeof(vel) ~= "Vector3" or not isFiniteVector(vel) then vel = nil end
         trackHookEntry(e, now, pos, vel)
+        hookShared.BallBody = body
+        hookShared.BallPos = pos
+        hookShared.BallSeenAt = now
     end
 end
 hookShared.Handler = handleBallState
@@ -3760,7 +4125,7 @@ local function predictHitTime(dx, dy, dz, dvx, dvy, dvz, dax, day, daz, radius, 
         if passedClosest and i > 3 and (sx * svx + sy * svy + sz * svz) > 0 then
             return nil
         end
-                prevM2 = m2
+        prevM2 = m2
     end
     return nil
 end
@@ -3785,32 +4150,7 @@ end
 
 --==== Parry input state ====--
 local lastParryAt = -math.huge
-local lastDeflectAt = -math.huge
-local deflectTimes = {}
-
-local function isDeflecting()
-    local value = LocalPlayer:GetAttribute("isDeflecting")
-    return value == true or value == "true" or value == 1
-end
-
-local function recentDeflects(now)
-    local count = 0
-    for _, t in ipairs(deflectTimes) do
-        if now - t < CLASH_RECENT_WINDOW then count = count + 1 end
-    end
-    return count
-end
-
--- Record when our own deflect starts. The clash logic uses this window to
--- react faster during close exchanges.
-connect(LocalPlayer:GetAttributeChangedSignal("isDeflecting"), function()
-    if isDeflecting() then
-        local now = os.clock()
-        lastDeflectAt = now
-        deflectTimes[#deflectTimes + 1] = now
-        while #deflectTimes > 8 do table.remove(deflectTimes, 1) end
-    end
-end)
+local REFIRE_FLOOR = 0.2
 
 local function refreshCameraMute()
     if cameraMuted and os.clock() >= cameraMuteUntil then
@@ -3824,11 +4164,17 @@ local nextBallScan = 0
 local function scanFallbackBalls(now)
     if now < nextBallScan then return end
     nextBallScan = now + 0.5
+    local scanStart = os.clock()
+    local children, parts = 0, 0
     for _, child in ipairs(workspace:GetChildren()) do
+        children = children + 1
         if child:IsA("BasePart") and child.Name == BALL_NAME then
             getEntry(child)
+            parts = parts + 1
         end
     end
+    RuntimeLog.Log("TRACK", string.format("fallback scan children=%d ballParts=%d cost=%.4fs",
+        children, parts, os.clock() - scanStart))
 end
 
 local function sampleFallbackBalls(now)
@@ -3845,177 +4191,12 @@ local function sampleFallbackBalls(now)
     end
 end
 
-do
---==== Ability Detection / Guard (ported from basicAP.lua) ====--
--- Defensive abilities (anything whose module mentions "deflect"/"dodge")
--- are tracked through the game's Actions.ABILITY_COOLDOWN signal. While an
--- auto-deflect is up, the guard skips firing so a parry is not wasted.
--- Nothing is loaded or scanned until the toggle is switched on.
-local abilityDefensive = {}
-local abilityActive = {}
-local abilityGuardState = { ready = false, pending = false, nextTry = 0 }
--- Cache the per-module scan across reloads so the heavy decompile pass only
--- runs once per session when possible.
-local abilityCache = rawget(_G, "__AutoParryScratchV2_AbilityCache")
-if type(abilityCache) ~= "table" then
-    abilityCache = {}
-    rawset(_G, "__AutoParryScratchV2_AbilityCache", abilityCache)
-end
-
-local function abilityGuardIsActive()
-    if not (Config.AbilityGuard or Config.SmartParry) then return false end
-    for _ in pairs(abilityActive) do
-        return true
-    end
-    return false
-end
-
-local function initAbilityGuard(now)
-    local state = abilityGuardState
-    if state.ready or state.pending then return end
-    if now < state.nextTry then return end
-    state.nextTry = now + 2
-    state.pending = true
-    task.spawn(function()
-        RuntimeLog.Log("ABILITY", "initAbilityGuard scan BEGIN")
-        local ok = pcall(function()
-            local actionsMod = ReplicatedStorage:FindFirstChild("Actions")
-            local dataBins = ReplicatedStorage:FindFirstChild("DataBins")
-            local abilityDataMod = dataBins and dataBins:FindFirstChild("AbilityData")
-            local modules = ReplicatedStorage:FindFirstChild("AbilityModules")
-            if not (actionsMod and abilityDataMod and modules) then
-                RuntimeLog.Log("ABILITY", "game modules missing; scan skipped")
-                return
-            end
-
-            RuntimeLog.Log("ABILITY", "require Actions BEGIN")
-            local actionsOK, actions = pcall(require, actionsMod)
-            RuntimeLog.Log("ABILITY", "require Actions END ok=" .. tostring(actionsOK))
-            if not actionsOK or type(actions) ~= "table" then return end
-            local signal = actions.ABILITY_COOLDOWN
-            if not signal then
-                RuntimeLog.Log("ABILITY", "ABILITY_COOLDOWN signal missing")
-                return
-            end
-
-            RuntimeLog.Log("ABILITY", "require AbilityData BEGIN")
-            local dataOK, abilityData = pcall(require, abilityDataMod)
-            RuntimeLog.Log("ABILITY", "require AbilityData END ok=" .. tostring(dataOK))
-            if not dataOK or type(abilityData) ~= "table" then abilityData = {} end
-
-            local childrenOK, moduleList = pcall(function() return modules:GetChildren() end)
-            RuntimeLog.Log("ABILITY", "module list ok=" .. tostring(childrenOK)
-                .. " count=" .. tostring(childrenOK and type(moduleList) == "table" and #moduleList or "?"))
-            if childrenOK and type(moduleList) == "table" then
-                for index, module in ipairs(moduleList) do
-                    if module:IsA("ModuleScript") and module.Name:sub(1, 1) ~= "_" then
-                        local marked = abilityCache[module.Name]
-                        if marked == nil then
-                            marked = false
-                            if type(decompile) == "function" then
-                                RuntimeLog.Log("ABILITY", "scan " .. tostring(index) .. "/"
-                                    .. tostring(#moduleList) .. " decompile " .. tostring(module.Name) .. " BEGIN")
-                                local srcOK, src = pcall(decompile, module)
-                                RuntimeLog.Log("ABILITY", "decompile " .. tostring(module.Name)
-                                    .. " END ok=" .. tostring(srcOK))
-                                if srcOK and type(src) == "string" then
-                                    local lower = src:lower()
-                                    marked = string.find(lower, "deflect", 1, true) ~= nil
-                                        or string.find(lower, "dodge", 1, true) ~= nil
-                                end
-                            end
-                            if not marked then
-                                local lowerName = module.Name:lower()
-                                marked = string.find(lowerName, "deflect", 1, true) ~= nil
-                                    or string.find(lowerName, "dodge", 1, true) ~= nil
-                            end
-                            abilityCache[module.Name] = marked
-                        end
-                        if marked then abilityDefensive[module.Name] = true end
-                    end
-                end
-            end
-
-            local function activeTime(name)
-                local data = abilityData[name]
-                if type(data) ~= "table" then return 0 end
-                local t = data.ActiveTime or data.Duration or 0
-                return type(t) == "number" and math.max(t, 0) or 0
-            end
-
-            -- Ability Guard only blocks parry while an auto-deflect is really
-            -- up. The game shows that as the local player's "isDeflecting"
-            -- attribute. A full ability ActiveTime can be much longer than
-            -- the deflect (Zap Deflect has ActiveTime 4 s but its deflect
-            -- lasts 0.7 s), so the old timer blocked parry for seconds after
-            -- the deflect had already ended.
-            local GUARD_WAIT_DEFLECT = 0.5 -- wait for the auto-deflect to start
-            local GUARD_TAIL = 0.03 -- release right after the auto-deflect ends
-            local GUARD_MAX_HOLD = 2.5 -- cap for normal abilities
-
-            local conn = signal:Connect(function(name)
-                if not (Config.AbilityGuard or Config.SmartParry)
-                    or not abilityDefensive[name] then return end
-                local token = {}
-                abilityActive[name] = token
-                local started = os.clock()
-                local maxHold = math.max(GUARD_MAX_HOLD, activeTime(name))
-
-                task.spawn(function()
-                    local sawDeflect = false
-                    local lastDeflectAt = 0
-                    while running and abilityActive[name] == token do
-                        local now = os.clock()
-                        if now - started >= maxHold then break end
-                        if isDeflecting() then
-                            sawDeflect = true
-                            lastDeflectAt = now
-                        elseif sawDeflect then
-                            -- Auto-deflect ended: release after a short tail.
-                            if now - lastDeflectAt >= GUARD_TAIL then break end
-                        elseif now - started >= GUARD_WAIT_DEFLECT then
-                            -- No auto-deflect started for this ability.
-                            break
-                        end
-                        RunService.Heartbeat:Wait()
-                    end
-                    if abilityActive[name] == token then
-                        abilityActive[name] = nil
-                    end
-                end)
-            end)
-            connections[#connections + 1] = conn
-            state.ready = true
-        end)
-        state.pending = false
-        RuntimeLog.Log("ABILITY", "initAbilityGuard scan END ok=" .. tostring(ok)
-            .. " ready=" .. tostring(state.ready))
-        if not ok then
-            state.nextTry = os.clock() + 2
-        end
-    end)
-end
-
-local function abilityGuardStep(now)
-    if not (Config.AbilityGuard or Config.SmartParry) then return end
-    if not abilityGuardState.ready then
-        initAbilityGuard(now)
-    end
-end
-
-connect(LocalPlayer.CharacterAdded, function()
-    for name in pairs(abilityActive) do
-        abilityActive[name] = nil
-    end
-end)
-
-extraHooks.abilityGuardIsActive = abilityGuardIsActive
-extraHooks.abilityGuardStep = abilityGuardStep
-end
-
 --==== Decision: find the incoming targeted ball ====--
+RuntimeLog.Log("SECTION", "AutoParry decision/firing definitions begin")
 local lastDecide = -1e9
 local gBest = nil
+local gAnyClose = false
+local gCloseVel = 0
 local gPlayerX, gPlayerY, gPlayerZ = 0, 0, 0
 local lastCharacter = nil
 
@@ -4036,30 +4217,6 @@ local function entryTargetsMe(entry, highlighted)
     return highlighted
 end
 
--- Cached distance to the nearest living other player. Used by the clash
--- catch / extreme clash so it only runs for close exchanges.
-local nearestPlayerCacheAt = -1
-local nearestPlayerCacheDist = math.huge
-local function nearestOtherPlayerDistance(pos)
-    local t = os.clock()
-    if t - nearestPlayerCacheAt < 0.25 then return nearestPlayerCacheDist end
-    nearestPlayerCacheAt = t
-    local best = math.huge
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer then
-            local chr = plr.Character
-            local hum = chr and chr:FindFirstChildWhichIsA("Humanoid")
-            local root = chr and (chr:FindFirstChild("HumanoidRootPart") or chr.PrimaryPart)
-            if hum and hum.Health > 0 and root then
-                local d = (root.Position - pos).Magnitude
-                if d < best then best = d end
-            end
-        end
-    end
-    nearestPlayerCacheDist = best
-    return best
-end
-
 local function decideStep(now)
     local character = LocalPlayer.Character
     if character ~= lastCharacter then
@@ -4073,17 +4230,23 @@ local function decideStep(now)
     end
     if not root or not root.Parent then
         gBest = nil
+        gAnyClose = false
+        gCloseVel = 0
         return
     end
 
     if (humanoid and humanoid.Health <= 0) or character:FindFirstChild("FakeRoot") then
         gBest = nil
+        gAnyClose = false
+        gCloseVel = 0
         return
     end
 
     local ppos = root.Position
     if not isFiniteVector(ppos) then
         gBest = nil
+        gAnyClose = false
+        gCloseVel = 0
         return
     end
     local pvel = root.AssemblyLinearVelocity
@@ -4102,16 +4265,16 @@ local function decideStep(now)
 
     -- All range thresholds scale with the player's chosen parry distance so
     -- the slider actually controls how close the ball has to be.
-    local baseR = extraHooks.effectiveParryDistance()
+    local baseR = Config.ParryDistance
     local maxCap = math.max(baseR, MAX_HIT_RADIUS)
     local contactR = baseR * CONTACT_MULT
     local faceR = baseR * FACE_FACTOR
     local closeR = baseR * CLOSE_RATIO
-    local clashR = baseR * CLASH_RATIO
+    local clashR = CLASH_RADIUS
     local highlighted = isTargeted()
 
     local best, bestTime = nil, math.huge
-    local clashBest, clashBestTti = nil, math.huge
+    local anyClose, closeVel = false, 0
 
     for body, entry in pairs(entries) do
         if entry.Phasing then
@@ -4124,16 +4287,12 @@ local function decideStep(now)
             local dy = by - ppos.Y
             local dz = bz - ppos.Z
             local dist0 = math.sqrt(dx * dx + dy * dy + dz * dz)
-            local bvel = entry.Vel
-            local bacc = entry.Acc
-            local bvx, bvy, bvz = bvel.X, bvel.Y, bvel.Z
-            local bvMag = bvel.Magnitude
-            local rvx = bvx - pvx
-            local rvy = bvy - pvy
-            local rvz = bvz - pvz
+            local rvx = entry.Vel.X - pvx
+            local rvy = entry.Vel.Y - pvy
+            local rvz = entry.Vel.Z - pvz
             local vMag = math.sqrt(rvx * rvx + rvy * rvy + rvz * rvz)
 
-            if entryTargetsMe(entry, highlighted) and bvMag > 0.1 then
+            if entryTargetsMe(entry, highlighted) and entry.Vel.Magnitude > 0.1 then
                 local invDist = dist0 > 0.01 and (1 / dist0) or 0
                 local radialNow = 0
                 if invDist > 0 then
@@ -4148,6 +4307,8 @@ local function decideStep(now)
                     entry.Confirmed = true
                     entry.CloseFlag = true
                     entry.Contact = true
+                    anyClose = true
+                    if vMag > closeVel then closeVel = vMag end
                     if bestTime > 0 then
                         best, bestTime = entry, 0
                     end
@@ -4162,24 +4323,29 @@ local function decideStep(now)
                         if vMag > 5000 then
                             cap = cap * math.clamp(5000 / vMag, 0.4, 1)
                         end
-                        local radius = math.clamp(
-                            baseR + vMag * (LATENCY_LEAD + extraHooks.adaptiveLeadBonus()), baseR, cap)
+                        local radius = math.clamp(baseR + vMag * LATENCY_LEAD, baseR, cap)
                         if moving then radius = radius * MOVING_RADIUS_BOOST end
-                        local baccMag = bacc.Magnitude
-                        if baccMag > CURVE_THRESHOLD then
-                            local cf = math.min(baccMag / CURVE_THRESHOLD, 4)
+                        if entry.Acc.Magnitude > CURVE_THRESHOLD then
+                            local cf = math.min(entry.Acc.Magnitude / CURVE_THRESHOLD, 4)
                             radius = math.min(radius * (CURVE_RADIUS_BOOST ^ (cf * 0.5)), cap)
                         end
                         local ht = predictHitTime(dx, dy, dz, rvx, rvy, rvz,
-                            bacc.X, bacc.Y, bacc.Z,
+                            entry.Acc.X, entry.Acc.Y, entry.Acc.Z,
                             radius, paX, paY, paZ)
                         entry.HitTime = ht or math.huge
                         entry.Radius = radius
                         entry.Approaching = radial > 0.01
                         entry.Confirmed = ht ~= nil and checkTrajectoryIntersection(
-                            bx, by, bz, bvx, bvy, bvz,
+                            bx, by, bz, entry.Vel.X, entry.Vel.Y, entry.Vel.Z,
                             ppos.X, ppos.Y, ppos.Z)
                         entry.CloseFlag = (dist0 <= closeR and radial > 0.01) or dist0 <= clashR
+                        if CLASH_SPAM_ENABLED then
+                            entry.CloseFlag = entry.CloseFlag or dist0 <= clashR + 3
+                        end
+                        if entry.CloseFlag and vMag > closeVel then
+                            anyClose = true
+                            closeVel = vMag
+                        end
 
                         if ht and ht < bestTime and entry.Confirmed and entry.Approaching then
                             best, bestTime = entry, ht
@@ -4199,70 +4365,37 @@ local function decideStep(now)
                 resetThreat(entry)
                 entry.Dist = dist0
                 entry.Contact = dist0 <= contactR
-                -- Close rebound catch only: right after our own deflect the
-                -- ball can come straight back before its target flag flips to
-                -- us. Accept it only when it is close, fast, incoming and on
-                -- a path that truly hits us. A nearby ball that is not coming
-                -- at us never becomes a threat here.
-                local opponentNear = nearestOtherPlayerDistance(ppos)
-                local recentDeflect = lastDeflectAt > -1e8
-                    and now - lastDeflectAt < CLASH_POST_DEFLECT
-                if recentDeflect and dist0 > 0.01
-                    and dist0 <= clashR + CLASH_URGENT_RANGE
-                    and not entry.Phasing and opponentNear < CLASH_NEAREST_PLAYER
-                    and (entry.LastTrackAt or 0) > 0
-                    and now - entry.LastTrackAt < 0.1 then
-                    local inv = 1 / dist0
-                    local closing = -(dx * inv * rvx + dy * inv * rvy + dz * inv * rvz)
-                    if closing > CLASH_CATCH_MIN_CLOSING then
-                        local incomingTti = dist0 / closing
-                        if incomingTti <= CLASH_CATCH_MAX_TTI
-                            and checkTrajectoryIntersection(
-                                bx, by, bz, bvx, bvy, bvz,
-                                ppos.X, ppos.Y, ppos.Z) then
-                            entry.HitTime = incomingTti
-                            entry.Radius = clashR
-                            entry.Radial = closing
-                            entry.Approaching = true
-                            entry.Contact = dist0 <= contactR
-                            entry.Confirmed = true
-                            entry.CloseFlag = true
-                            entry.ClashUntil = now + CLASH_HOLD
-                            clashBest, clashBestTti = entry, incomingTti
-                        end
-                    end
-                end
             end
         else
             resetThreat(entry)
         end
     end
 
-    if clashBest and (not best or clashBestTti < bestTime) then
-        best, bestTime = clashBest, clashBestTti
-    end
-
-    -- Clash bookkeeping (from basicAP): a ball that is best and approaching
-    -- while already inside the clash radius gets a ClashUntil hold window.
-    if best and best.Approaching then
+    -- Clash bookkeeping (ported from basicAP.lua): a ball that is best and
+    -- approaching while already inside the hardcoded clash radius gets a
+    -- ClashUntil hold window.
+    if CLASH_SPAM_ENABLED and best and best.Approaching then
         if best.Dist ~= nil and best.Dist <= clashR then
             best.ClashUntil = now + CLASH_HOLD
         end
     end
 
     gPlayerX, gPlayerY, gPlayerZ = ppos.X, ppos.Y, ppos.Z
-    gBest = best
+    gBest, gAnyClose, gCloseVel = best, anyClose, closeVel
     lastDecide = now
 end
 
-local function tryFire(now, best, atFace, fast)
-    -- Hard local floor: 0.2s normally, 0.1s only in a real close clash.
-    local floor = fast and CLASH_REFIRE or REFIRE_FLOOR
-    if now - lastParryAt < floor then return false end
+--==== Firing: parry only at real contact / imminent contact ====
+local function tryFire(now, best, atFace)
+    -- Hard local floor: never emit more than one parry per 0.2s no matter
+    -- how noisy the ball state or how often the target sits in the sphere.
+    if now - lastParryAt < REFIRE_FLOOR then return false end
     -- If the game exposes the parry button's cooldown and it is still
     -- active, wait unless the ball is literally in our face (where a late
     -- parry would otherwise be missed completely).
     if gameOnCooldown() and not atFace then return false end
+    RuntimeLog.Log("PARRY", string.format("FIRE atFace=%s body=%s dist=%s hitTime=%s",
+        tostring(atFace), tostring(best.Body), tostring(best.Dist), tostring(best.HitTime)))
     parryClick(true)
     lastParryAt = now
     best.LastFire = now
@@ -4296,26 +4429,12 @@ local function fireReference(now, best, baseR, contactR, faceR, closeR, clashR)
     local contact = dist <= contactR or best.Contact
     local atContact = best.Contact
 
-    -- Close-clash support only: the ball must be on us, incoming, and an
-    -- opponent must be close. Everything else uses the precise normal path.
-    local speed = best.Vel.Magnitude
-    local recentDeflect = now - lastDeflectAt < CLASH_POST_DEFLECT
-    local holdOpen = best.ClashUntil ~= nil and now < best.ClashUntil
-    local here = Vector3.new(gPlayerX, gPlayerY, gPlayerZ)
-    local opponentDist = nearestOtherPlayerDistance(here)
-    local opponentClose = opponentDist < CLASH_NEAREST_PLAYER
-    local fastClash = opponentClose
-        and dist <= clashR
-        and best.Approaching == true
-        and (speed >= CLASH_FAST_SPEED or recentDeflect)
-        and (best.Contact == true or best.Confirmed == true or best.Radial > 0)
-
     -- autoparry.lua: a targeted ball already inside the close-range
     -- threshold with Radial > 0 fires immediately (when input is ready).
     if best.Radial and best.Radial > 0 and best.Dist ~= nil
         and best.Dist <= Config.CloseRangeThreshold then
         if inputReady() or atContact then
-            if tryFire(now, best, atContact, fastClash) then
+            if tryFire(now, best, atContact) then
                 best.LastFire = now
                 best.ClashUntil = now + CLASH_HOLD
             end
@@ -4330,26 +4449,22 @@ local function fireReference(now, best, baseR, contactR, faceR, closeR, clashR)
     if not threat and contact then threat = true end
     if not threat and best.Approaching then
         local effR = contact and contactR or best.Radius
-        if best.HitTime <= age + CATCH_MARGIN + SIM_DT + extraHooks.adaptiveLeadBonus()
-            or dist <= effR then
+        if best.HitTime <= age + CATCH_MARGIN + SIM_DT or dist <= effR then
             if best.Confirmed then threat = true end
         end
     end
-    -- Old ClashSpam tolerance, kept narrow: only an approaching ball inside
-    -- clash range, or the short hold window after a real close deflect.
-    local clashWin = dist <= clashR + CLASH_URGENT_RANGE
-    local urgent = holdOpen and clashWin
-    if best.Approaching and dist <= clashR + CLASH_FAST_RANGE then
+    local clashWin = dist <= clashR + 3
+    local urgent = CLASH_SPAM_ENABLED and best.ClashUntil and now < best.ClashUntil and clashWin
+    if CLASH_SPAM_ENABLED and (urgent or (best.Approaching and dist <= clashR + 5)) then
         threat = true
     end
-    if urgent then threat = true end
     if not threat then return end
 
     if not inputReady() and not atContact then
         return
     end
 
-    if tryFire(now, best, atFace, fastClash) then
+    if tryFire(now, best, atFace) then
         best.LastFire = now
     end
 end
@@ -4359,327 +4474,25 @@ local function fireStep(now)
     if not best or not Config.AutoParry then return end
     if not best.Body or not best.Body.Parent then return end
 
-    local baseR = extraHooks.effectiveParryDistance()
+    local baseR = Config.ParryDistance
     local contactR = baseR * CONTACT_MULT
     local faceR = baseR * FACE_FACTOR
     local closeR = baseR * CLOSE_RATIO
-    local clashR = baseR * CLASH_RATIO
-
-    -- The Ability Guard skips a parry while an auto-deflect is up, but it is
-    -- ignored during a clash (hold window, recent deflects with the ball close,
-    -- contact, or the ball inside the clash radius). The parry still waits
-    -- while the auto-deflect itself is active.
-    if extraHooks.abilityGuardIsActive and extraHooks.abilityGuardIsActive() then
-        local inClash = (best.ClashUntil ~= nil and now < best.ClashUntil)
-            or (now - lastDeflectAt < CLASH_POST_DEFLECT
-                and recentDeflects(now) >= CLASH_RECENT_COUNT)
-            or best.Contact == true
-            or (best.Dist ~= nil and best.Dist <= clashR)
-        if not inClash or isDeflecting() then return end
-    end
+    local clashR = CLASH_RADIUS
 
     fireReference(now, best, baseR, contactR, faceR, closeR, clashR)
 end
 
-do
---==== Occlusion Check (ported from basicAP.lua) ====--
--- Raycasts from the ball toward the player and skips firing when solid world
--- geometry blocks the path. Humanoid characters are treated as non-solid.
-local occRayParams = RaycastParams.new()
-occRayParams.FilterType = Enum.RaycastFilterType.Exclude
-occRayParams.IgnoreWater = true
-local occIgnore = {}
-
-local function occlusionBlocked(entry, nearRange)
-    if not entry then return false end
-    -- Inside the configured Parry Distance the ball is close enough that the
-    -- distance slider wins: fire even if world geometry clips the ray. The
-    -- ray then only suppresses speculative long-range parries through walls.
-    if nearRange and entry.Dist and entry.Dist <= nearRange then return false end
-    local character = LocalPlayer.Character
-    if not character then return false end
-    if type(entry.bpx) ~= "number" or type(entry.bpy) ~= "number" or type(entry.bpz) ~= "number" then
-        return false
-    end
-    local origin = Vector3.new(entry.bpx, entry.bpy, entry.bpz)
-    local target = Vector3.new(gPlayerX, gPlayerY, gPlayerZ)
-    local dir = target - origin
-    if dir.Magnitude < 0.5 then return false end
-    table.clear(occIgnore)
-    occIgnore[1] = character
-    if entry.Body then occIgnore[2] = entry.Body end
-    for _ = 1, 4 do
-        occRayParams.FilterDescendantsInstances = occIgnore
-        local res = workspace:Raycast(origin, dir, occRayParams)
-        if not res then return false end
-        local inst = res.Instance
-        local solid = inst.CanCollide
-        if solid then
-            local model = inst:FindFirstAncestorOfClass("Model")
-            if model and model:FindFirstChildOfClass("Humanoid") then
-                solid = false
-            end
-        end
-        if solid then return true end
-        occIgnore[#occIgnore + 1] = inst
-        origin = res.Position + dir.Unit * 0.05
-        dir = target - origin
-        if dir.Magnitude < 0.5 then return false end
-    end
-    return false
-end
-extraHooks.occlusionBlocked = occlusionBlocked
-
-end
-
-do
---==== Clash Breaker + Auto Ability (ported from stizzyAP.lua) ====--
-local skillState = {
-    lastSkill = -math.huge,
-    lastMyDeflect = -math.huge,
-    wasDeflecting = false,
-    order = {},
-    idx = 0,
-    deflects = {},
-    nextNearest = 0,
-    nearest = math.huge,
-}
-local SKILL_KEYCODES = {
-    Enum.KeyCode.One,
-    Enum.KeyCode.Two,
-    Enum.KeyCode.Three,
-    Enum.KeyCode.Four,
-}
-
-local function sendSkillPress(slot)
-    local keyCode = SKILL_KEYCODES[slot]
-    task.spawn(function()
-        if type(keypress) == "function" and type(keyrelease) == "function" then
-            local ok = pcall(function()
-                local code = 0x30 + slot
-                keypress(code)
-                RunService.RenderStepped:Wait()
-                RunService.RenderStepped:Wait()
-                keyrelease(code)
-            end)
-            if ok then return end
-        end
-        if keyCode then
-            pcall(function()
-                VirtualInputManager:SendKeyEvent(true, keyCode, false)
-            end)
-            RunService.RenderStepped:Wait()
-            RunService.RenderStepped:Wait()
-            pcall(function()
-                VirtualInputManager:SendKeyEvent(false, keyCode, false)
-            end)
-        end
-    end)
-end
-
--- Auto Ability / Clash Breaker slot readiness comes straight from the game's
--- own Inputs table. A slot is only chosen when it has a resolved ability,
--- is unlocked (input lock clear), and is not blocked by cooldown/faceoff/target.
-local abilityInputs = nil
-local abilityInputsNextTry = 0
-
-local function resolveAbilityInputs(now)
-    if abilityInputs then return abilityInputs end
-    if now < abilityInputsNextTry then return nil end
-    abilityInputsNextTry = now + 2
-    local ok, inputs = pcall(function()
-        local replicatedFirst = game:GetService("ReplicatedFirst")
-        local core = replicatedFirst:FindFirstChild("Core")
-        local module = core and core:FindFirstChild("Inputs")
-        if not module then return nil end
-        return require(module)
-    end)
-    if ok and type(inputs) == "table" then
-        abilityInputs = inputs
-        return inputs
-    end
-    return nil
-end
-
-local function tableField(tbl, key)
-    if type(tbl) ~= "table" then return nil end
-    local ok, value = pcall(rawget, tbl, key)
-    if ok then return value end
-    return nil
-end
-
-local function abilitySlotReady(slot, now)
-    local inputs = resolveAbilityInputs(now or os.clock())
-    if not inputs then return false end
-    local entry = tableField(inputs, "Ability" .. tostring(slot))
-    if type(entry) ~= "table" then return false end
-
-    local input = tableField(entry, "Input")
-    if type(input) ~= "table" or tableField(input, "Enabled") == false then
-        return false
-    end
-    local inputLock = tableField(input, "Lock")
-    if type(inputLock) ~= "table" or tableField(inputLock, "Locked") ~= false then
-        return false
-    end
-
-    local button = tableField(entry, "Button")
-    if type(button) ~= "table" then return false end
-    if tableField(button, "HasResolved") ~= true then return false end
-    local abilityName = tableField(button, "AbilityName")
-    if type(abilityName) ~= "string" or abilityName == "" then return false end
-    if tableField(button, "FaceOffDisabled") == true then return false end
-    if tableField(button, "NoTargetDisabled") == true then return false end
-    if tableField(button, "IsOnCooldown") == true
-        and tableField(button, "CooldownBlocksUse") ~= false then
-        return false
-    end
-    return true
-end
-
-local function useSkill(why)
-    if not Config.AutoParry then return false end
-    local now = os.clock()
-    local pool = {}
-    for i = 1, 4 do
-        if abilitySlotReady(i, now) then pool[#pool + 1] = i end
-    end
-    if #pool == 0 then return false end
-
-    local state = skillState
-    local order = state.order
-    local valid = #order == #pool and state.idx < #order
-    if valid then
-        for _, slot in ipairs(pool) do
-            if not table.find(order, slot) then
-                valid = false
-                break
-            end
-        end
-    end
-    if not valid then
-        order = {}
-        for i, slot in ipairs(pool) do order[i] = slot end
-        for i = #order, 2, -1 do
-            local j = math.random(i)
-            order[i], order[j] = order[j], order[i]
-        end
-        state.order = order
-        state.idx = 0
-    end
-    state.idx = state.idx + 1
-    local slot = order[state.idx]
-    if not abilitySlotReady(slot, now) then return false end
-    state.lastSkill = now
-    sendSkillPress(slot)
-    return true
-end
-
-local function skillCharacterRoot(chr)
-    if not chr then return nil end
-    local hum = chr:FindFirstChildWhichIsA("Humanoid")
-    if hum and hum.RootPart then return hum.RootPart end
-    return chr:FindFirstChild("HumanoidRootPart") or chr.PrimaryPart
-end
-
-local function skillStep(now)
-    if not Config.AutoParry then return end
-    local smart = Config.SmartParry
-    if not (Config.ClashBreaker or Config.AutoAbility or smart) then
-        skillState.wasDeflecting = false
-        return
-    end
-
-    local def = isDeflecting()
-    if def and not skillState.wasDeflecting then
-        skillState.lastMyDeflect = now
-        local deflects = skillState.deflects
-        deflects[#deflects + 1] = now
-        if #deflects > 6 then table.remove(deflects, 1) end
-    end
-    skillState.wasDeflecting = def
-
-    local best = gBest
-    local root = skillCharacterRoot(LocalPlayer.Character)
-    if not (best and root and root.Parent) then return end
-
-    -- The nearest-player scan is only needed by Clash Breaker, and it is
-    -- throttled to ~8 Hz instead of running every frame.
-    local nearest = math.huge
-    if Config.ClashBreaker or smart then
-        if now >= skillState.nextNearest then
-            skillState.nextNearest = now + 0.12
-            local found = math.huge
-            for _, plr in ipairs(Players:GetPlayers()) do
-                if plr ~= LocalPlayer then
-                    local chr = plr.Character
-                    if chr then
-                        local hum = chr:FindFirstChildWhichIsA("Humanoid")
-                        local hrp = skillCharacterRoot(chr)
-                        if hum and hum.Health > 0 and hrp then
-                            local dist = (hrp.Position - root.Position).Magnitude
-                            if dist < found then found = dist end
-                        end
-                    end
-                end
-            end
-            skillState.nearest = found
-        end
-        nearest = skillState.nearest or math.huge
-    end
-
-    local recent = 0
-    for _, t in ipairs(skillState.deflects) do
-        if now - t < 2.5 then recent = recent + 1 end
-    end
-    local inClash = now - skillState.lastMyDeflect < 2.5 and nearest < 40
-    local d = best.Dist or math.huge
-
-    if (Config.ClashBreaker or smart) and inClash and nearest < 20 and recent >= 2
-        and d < 25 and now - skillState.lastSkill > 1.2 then
-        pcall(useSkill, "clash breaker")
-    end
-
-    if (Config.AutoAbility or smart) and best.Confirmed and best.Approaching
-        and d > 20 and now - skillState.lastSkill > 3 then
-        local hitIn = best.HitTime or math.huge
-        local blockTime = liveTimings.DeflectBlockTime
-        local lockedAtImpact = gameOnCooldown()
-            and hitIn < math.min(0.3, blockTime * 0.5)
-        local unregistered = lastParryAt > -math.huge
-            and lastParryAt > skillState.lastMyDeflect
-            and now - lastParryAt > math.min(0.2, blockTime * 0.5)
-            and now - lastParryAt < math.max(0.2, blockTime - 0.1)
-            and not def
-        local canSave = (lockedAtImpact and hitIn < 0.3)
-            or (unregistered and (hitIn < 0.15 or d < 8))
-        if canSave then
-            pcall(useSkill, "auto ability")
-        end
-    end
-end
-
-extraHooks.skillStep = skillStep
-extraHooks.resetSkill = function()
-    skillState.lastSkill = -math.huge
-    skillState.lastMyDeflect = -math.huge
-    skillState.wasDeflecting = false
-    skillState.idx = 0
-    skillState.order = {}
-    skillState.nextNearest = 0
-    skillState.nearest = math.huge
-    table.clear(skillState.deflects)
-end
-end
-
+local spamLast = -1e9
+local blatantRestore
 resetParryState = function()
     lastParryAt = -math.huge
-    lastDeflectAt = -math.huge
-    table.clear(deflectTimes)
     lastDecide = -1e9
+    spamLast = -1e9
     gBest = nil
+    gAnyClose = false
+    gCloseVel = 0
     resetPlayerMotion()
-    if extraHooks.resetSkill then extraHooks.resetSkill() end
     for _, entry in pairs(entries) do
         entry.LastFire = -math.huge
         entry.ClashUntil = nil
@@ -4692,6 +4505,50 @@ resetParryState = function()
     if blatantRestore then pcall(blatantRestore) end
 end
 
+--==== AutoSpam driver (readable port of basicAP.lua's spamDriver) ====--
+-- Hardcoded ON in this copy; no UI toggle. This is a separate spam path from
+-- tryFire's 0.2s anti-double-fire floor, matching basicAP's click spam rate.
+local function spamDriver()
+    if not AUTO_SPAM_ENABLED or not running or not Config.AutoParry then return end
+    if not gAnyClose and not gBest then return end
+
+    local now = os.clock()
+    if now - spamLast < math.max(AUTO_SPAM_RATE, AUTO_SPAM_MIN_CLICK_INTERVAL) then
+        return
+    end
+
+    local atContact = gBest and gBest.Contact
+    if Config.CooldownAware and not inputReady() and not atContact then
+        return
+    end
+
+    local withinSpamRange = gAnyClose
+        or (gBest and gBest.TargetsMe
+            and (gBest.Contact or (gBest.Dist or math.huge) <= AUTO_SPAM_RANGE))
+    if not withinSpamRange then return end
+
+    if AUTO_SPAM_USE_CURVE_GUARD and gBest then
+        local character = LocalPlayer.Character
+        local root = character and character:FindFirstChild("HumanoidRootPart")
+        if root then
+            local rp = root.Position
+            local faceRange = Config.ParryDistance * FACE_FACTOR
+            if (gBest.Dist or math.huge) > faceRange
+                and not checkTrajectoryIntersection(
+                    gBest.bpx, gBest.bpy, gBest.bpz,
+                    gBest.Vel.X, gBest.Vel.Y, gBest.Vel.Z,
+                    rp.X, rp.Y, rp.Z) then
+                return
+            end
+        end
+    end
+
+    spamLast = now
+    parryClick(false)
+    if gBest then gBest.LastFire = now end
+end
+connect(RunService.RenderStepped, spamDriver)
+
 --==== Blatant (ride a moving ball that targets you) ====--
 local blatant = {
     character = nil,
@@ -4701,7 +4558,7 @@ local blatant = {
 }
 local BLANT_STALE_AFTER = 0.25
 
-blatantRestore = function()
+function blatantRestore()
     local root = blatant.root
     local saved = blatant.saved
     if root and saved and root.Parent then
@@ -4810,6 +4667,7 @@ local function blatantStep()
 end
 
 Loader.Step(88, "Initializing utility engines...")
+RuntimeLog.Log("SECTION", "Utility engines shared helpers begin")
 
 --==== Shared helpers for the utility features ====
 local function getHRP(chr)
@@ -4821,38 +4679,16 @@ local function getHRP(chr)
     return chr.PrimaryPart
 end
 
-extraHooks.localBodyCache = { character = nil, root = nil, humanoid = nil }
-
 local function localRoot()
-    local cache = extraHooks.localBodyCache
     local character = LocalPlayer.Character
-    if not character then
-        cache.character, cache.root, cache.humanoid = nil, nil, nil
-        return nil
-    end
-    if cache.character == character then
-        local hum = cache.humanoid
-        if hum and hum.Parent then
-            local root = cache.root
-            if root and root.Parent then return root end
-            root = hum.RootPart or character:FindFirstChild("HumanoidRootPart") or character.PrimaryPart
-            cache.root = root
-            return root
-        end
-    end
-    local hum = character:FindFirstChildWhichIsA("Humanoid")
-    local root = hum and hum.RootPart or character:FindFirstChild("HumanoidRootPart") or character.PrimaryPart
-    cache.character = character
-    cache.humanoid = hum
-    cache.root = root
-    return root
+    if not character then return nil end
+    return getHRP(character)
 end
 
 local function isAlive()
-    localRoot()
-    local cache = extraHooks.localBodyCache
-    if not cache.character then return false end
-    local hum = cache.humanoid
+    local character = LocalPlayer.Character
+    if not character then return false end
+    local hum = character:FindFirstChildWhichIsA("Humanoid")
     if hum and hum.Health <= 0 then return false end
     return true
 end
@@ -4933,121 +4769,130 @@ end)
 
 autoReadyRefresh = function() readyAt = -math.huge end
 
-do
---==== Auto Walk (from autoparry.lua) ====--
+--==== Auto Walk (from autoparry.lua) ====
 -- Keeps the humanoid walking in the camera's forward direction while the
--- toggle is on. With Follow Ball enabled it instead walks constantly toward
--- the Death Ball's current position (horizontal X/Z plane).
+-- toggle is on. With Follow Ball enabled it walks toward the real Death Ball
+-- reported by the ball module hook on the horizontal X/Z plane. Fallback
+-- scanned parts never qualify as a Follow Ball target.
 local autoWalkMoving = false
 local followBallPart = nil
-local followBallNextScan = 0
-local followBallWantMove = false
+local followBallNextSelect = 0
+local FOLLOW_BALL_HOOK_FRESH = 0.5
 
 local function autoWalkHumanoid()
+    if not isAlive() then return nil end
     local character = LocalPlayer.Character
-    if not character then return nil end
-    local cache = extraHooks.localBodyCache
-    if cache.character ~= character then localRoot() end
-    local hum = cache.humanoid
+    local hum = character and character:FindFirstChildWhichIsA("Humanoid")
     if hum and hum.Health > 0 then return hum end
     return nil
 end
 
-local function isLikelyBallPart(part)
+local function followBallValid(part)
     if not part or part.Parent == nil or not part:IsA("BasePart") then return false end
+    if part.Name ~= "Part" and entries[part] == nil and hookShared.BallBody ~= part then
+        return false
+    end
     local character = LocalPlayer.Character
     if character and part:IsDescendantOf(character) then return false end
-    local lower = string.lower(part.Name)
-    if string.find(lower, "ball", 1, true) then return true end
-    return part:FindFirstChildOfClass("Highlight") ~= nil
+    local model = part:FindFirstAncestorOfClass("Model")
+    if model and model:FindFirstChildOfClass("Humanoid") then return false end
+    return true
 end
 
-local function followBallScore(part, entry, now)
-    local score = 0
-    if entry then
-        score = score + 5
-        -- Direct hook state is the strongest sign that this is the real ball.
-        if entry.HookTime and now - entry.HookTime <= 0.75 then score = score + 20 end
-        if entry.TargetKnown then score = score + 2 end
-        if entry.TargetsMe then score = score + 3 end
-        if entry.Confirmed then score = score + 2 end
-        if entry.Vel and entry.Vel.Magnitude > 1 then score = score + 3 end
-    end
-    if part:FindFirstChildOfClass("Highlight") then score = score + 10 end
-    if part:FindFirstChildOfClass("Trail") then score = score + 4 end
-    if part:FindFirstChild("DeflectParticles") then score = score + 3 end
-    if part.Name == "Part" then score = score + 5 end
-    local lower = string.lower(part.Name)
-    if string.find(lower, "ball", 1, true) then score = score + 6 end
-    if part.Parent == workspace then score = score + 2 end
-    return score
+-- Pick the real Death Ball only from hook-reported ball state. Parts found by
+-- the fallback scan are still used for Auto Parry, but are never eligible as a
+-- Follow Ball target, so fake/decoy or static map parts cannot pull the player.
+local function hookFollowCandidate(body, entry, now)
+    return body ~= nil and body.Parent ~= nil and followBallValid(body)
+        and entry ~= nil and entry.Pos ~= nil
+        and entry.HookTime > -1e8
+        and (now - entry.HookTime) <= FOLLOW_BALL_HOOK_FRESH
 end
 
 local function findFollowBall(now)
-    -- The ball render hook gives the exact ball part. Use it directly so the
-    -- walk never targets a map prop that is also named "Part".
-    local hookBody = hookShared.BallBody
-    if hookBody and hookBody.Parent and hookBody:IsA("BasePart")
-        and now - (hookShared.BallSeenAt or 0) <= 0.5 then
-        followBallPart = hookBody
-        return hookBody
+    -- Keep the current hook-reported ball while it is still fresh. A ball that
+    -- the hook says is targeting the player takes priority; otherwise stay on
+    -- the locked ball until it disappears or the hook stops reporting it.
+    if followBallPart and hookFollowCandidate(followBallPart, entries[followBallPart], now)
+        and entries[followBallPart].TargetsMe then
+        return followBallPart, entries[followBallPart].Pos
     end
-    -- Keep the current fallback target while it is still a ball part and
-    -- rescan slowly, so the target cannot flip between parts every frame.
-    if now < followBallNextScan then
-        if isLikelyBallPart(followBallPart) then return followBallPart end
-        return nil
-    end
-    followBallNextScan = now + 0.5
-    local best, bestScore = nil, -1
-    local character = LocalPlayer.Character
+
+    local bestBody, bestPos, bestScore, bestFirstSeen = nil, nil, -1, nil
     for body, entry in pairs(entries) do
-        if body.Parent and body:IsA("BasePart") and entry.Pos
-            and now - entry.LastTrackAt <= 0.25
-            and not (character and body:IsDescendantOf(character)) then
-            local recentHook = entry.HookTime and now - entry.HookTime <= 0.5
-            local hasLook = body:FindFirstChildOfClass("Highlight") ~= nil
-            local moving = entry.Vel and entry.Vel.Magnitude > 1
-            local lower = string.lower(body.Name)
-            if recentHook or hasLook or moving
-                or string.find(lower, "ball", 1, true) then
-                local score = followBallScore(body, entry, now)
-                if recentHook then score = score + 100 end
-                if score > bestScore then
-                    best, bestScore = body, score
-                end
+        if hookFollowCandidate(body, entry, now) then
+            local score = 0
+            if entry.TargetsMe then score = score + 100 end
+            if body == followBallPart then score = score + 40 end
+            if body:FindFirstChildOfClass("Highlight") then score = score + 20 end
+            if entry.Confirmed then score = score + 5 end
+            local firstSeen = entry.HookFirstSeen or now
+            if score > bestScore
+                or (score == bestScore and bestFirstSeen and firstSeen < bestFirstSeen) then
+                bestBody, bestPos, bestScore, bestFirstSeen =
+                    body, entry.Pos, score, firstSeen
             end
         end
     end
-    if not best then
-        for _, child in ipairs(workspace:GetChildren()) do
-            if isLikelyBallPart(child) then
-                local score = followBallScore(child, entries[child], now)
-                if score > bestScore then
-                    best, bestScore = child, score
-                end
+    followBallPart = bestBody
+    if bestBody then return bestBody, bestPos end
+    return nil
+end
+
+-- Use the hook's exact position every frame while the selected ball is fresh.
+-- Re-run selection only 10 times per second so the target cannot flip-flop
+-- between frames. If the hook stops reporting, stop walking instead of
+-- guessing from scanned workspace parts.
+local function currentFollowBall(now)
+    if followBallPart then
+        local entry = entries[followBallPart]
+        if hookFollowCandidate(followBallPart, entry, now) then
+            if now < followBallNextSelect then
+                return followBallPart, entry.Pos
             end
+            followBallNextSelect = now + 0.1
+            return findFollowBall(now)
         end
     end
-    followBallPart = best
-    return best
+    if now < followBallNextSelect then return nil end
+    followBallNextSelect = now + 0.1
+    return findFollowBall(now)
 end
 
 local function autoWalkRelease()
     autoWalkMoving = false
-    followBallWantMove = false
     local hum = autoWalkHumanoid()
     if hum then pcall(function() hum:Move(Vector3.zero, false) end) end
 end
 
+-- Camera-relative direction, matching the normal Auto Walk forward input so
+-- the game accepts the movement on both desktop and mobile.
+local function autoWalkMoveToward(hum, dir)
+    local cam = workspace.CurrentCamera
+    local cf = cam and cam.CFrame
+    if cf then
+        local look = Vector3.new(cf.LookVector.X, 0, cf.LookVector.Z)
+        if look.Magnitude > 0.01 then
+            look = look.Unit
+            local right = Vector3.new(-look.Z, 0, look.X)
+            local localDir = Vector3.new(dir:Dot(right), 0, -dir:Dot(look))
+            if localDir.Magnitude > 0.01 then
+                hum:Move(localDir.Unit, true)
+                return
+            end
+        end
+    end
+    hum:Move(dir, false)
+end
+
 local function autoWalkStep()
     if not running then return end
+    -- Follow Ball only works while the Auto Walk toggle is enabled.
     if not Config.AutoWalk then
         if autoWalkMoving then autoWalkRelease() end
         return
     end
-    -- Auto Ready has priority. While the intermission frame is visible, do
-    -- not walk or follow the ball at the same time.
+    -- Auto Ready has priority while the intermission frame is visible.
     if Config.AutoReady then
         local f = refreshReadyFrame()
         if f and f.Visible then
@@ -5062,42 +4907,29 @@ local function autoWalkStep()
     end
     if Config.FollowBall then
         local root = localRoot()
-        local ball = findFollowBall(os.clock())
-        if ball and root and root.Parent then
-            local delta = ball.Position - root.Position
+        local ball, ballPos = currentFollowBall(os.clock())
+        if ball and ballPos and root and root.Parent then
+            local delta = ballPos - root.Position
             local flat = Vector3.new(delta.X, 0, delta.Z)
             local dist = flat.Magnitude
-            -- Hysteresis stops stop/go jitter right next to the ball.
-            if followBallWantMove then
-                if dist < 0.75 then followBallWantMove = false end
-            elseif dist > 1.5 then
-                followBallWantMove = true
-            end
-            if followBallWantMove and dist > 0.01 then
-                hum:Move(flat.Unit, false)
+            if dist > 1.25 then
+                autoWalkMoveToward(hum, flat / dist)
                 autoWalkMoving = true
-            elseif autoWalkMoving then
-                autoWalkRelease()
+                return
             end
-        elseif autoWalkMoving then
-            autoWalkRelease()
         end
+        if autoWalkMoving then autoWalkRelease() end
         return
     end
     hum:Move(Vector3.new(0, 0, -1), true)
     autoWalkMoving = true
 end
 
--- Run before render and again right before physics so the game's own controls
--- cannot clear the move direction before the character moves.
 connect(RunService.RenderStepped, autoWalkStep)
-connect(RunService.Stepped, autoWalkStep)
 autoWalkReset = function()
     autoWalkRelease()
     followBallPart = nil
-    followBallNextScan = 0
-end
-
+    followBallNextSelect = 0
 end
 
 --==== Freeze (locks own position even in the air) ====
@@ -5113,134 +4945,23 @@ connect(RunService.RenderStepped, function()
     end)
 end)
 
-freezeReset = function()
-    Config.Freeze = false
-    freezeCF = nil
-end
+freezeReset = function() Config.Freeze = false end
 
 do
-    --==== Phase (engine ported from dbTools' "phase") ====
-    -- Three modes:
-    --   walls  - only walls / vertical parts are crossed. Character parts stop
-    --            colliding and the feet stay anchored at the floor height
-    --            captured when Phase starts, so the floor still holds you.
-    --   ground - only the ground and flat parts are crossed. Character parts
-    --            keep colliding, so walls still block you. Flat parts under
-    --            you get CanCollide=false while you pass through them.
-    --   both   - everything is crossed: character parts stop colliding and
-    --            there is no floor anchor.
-    local phaseActive = false
-    local phaseMode = nil
-    local phaseLevel = nil
-    local phaseCharacter = nil
-    -- Remember each part's original CanCollide so turning Phase off never
-    -- makes a part solid that was not solid before.
+    --==== Phase (formerly Noclip) ====
+    -- Stable pass-through: only the character's parts lose collisions, applied
+    -- before physics each step, so walls, entities and other obstacles cannot
+    -- block movement. No CFrame height lock and no world-part edits, so Phase
+    -- never floats, launches or drags the character around.
     local phaseSaved = {}
-    local groundSaved = {}
-    local groundKeep = {}
-    local nextGroundScan = 0
-    local groundOverlap = OverlapParams.new()
-    groundOverlap.FilterType = Enum.RaycastFilterType.Exclude
 
-    local function captureForPhase(character)
-        for _, v in ipairs(character:GetDescendants()) do
-            if v:IsA("BasePart") then
-                if phaseSaved[v] == nil then
-                    phaseSaved[v] = v.CanCollide
-                end
-                if v.CanCollide then
-                    v.CanCollide = false
-                end
-            end
-        end
-    end
-
-    local function phaseRestoreParts()
+    local function phaseRestore()
         for part, prev in pairs(phaseSaved) do
-            if part.Parent then
+            if part and part.Parent then
                 pcall(function() part.CanCollide = prev end)
             end
         end
         table.clear(phaseSaved)
-    end
-
-    local function phaseGroundRestore()
-        for part, prev in pairs(groundSaved) do
-            if part.Parent then
-                pcall(function() part.CanCollide = prev end)
-            end
-        end
-        table.clear(groundSaved)
-        table.clear(groundKeep)
-        nextGroundScan = 0
-    end
-
-    local function phaseRestore()
-        phaseRestoreParts()
-        phaseGroundRestore()
-        phaseActive = false
-        phaseMode = nil
-        phaseLevel = nil
-        phaseCharacter = nil
-    end
-
-    -- A flat / horizontal part (floor, platform, ramp, roof) has its up vector
-    -- close to world up. Upright walls have a horizontal up vector.
-    local function isFlatGround(part)
-        if not part:IsA("BasePart") or not part.Anchored then return false end
-        local ok, upVector = pcall(function() return part.CFrame.UpVector end)
-        if not ok or typeof(upVector) ~= "Vector3" then return false end
-        return math.abs(upVector.Y) >= 0.7
-    end
-
-    local function phaseGroundStep(root, velocity)
-        local now = os.clock()
-        if now < nextGroundScan then return end
-        nextGroundScan = now + 0.06
-        table.clear(groundKeep)
-
-        local exclude = {}
-        for _, plr in ipairs(Players:GetPlayers()) do
-            local chr = plr.Character
-            if chr then
-                for _, d in ipairs(chr:GetDescendants()) do
-                    if d:IsA("BasePart") then exclude[#exclude + 1] = d end
-                end
-            end
-        end
-        groundOverlap.FilterDescendantsInstances = exclude
-
-        -- Look straight down under the player, with a little lead for speed.
-        local vy = velocity and math.abs(velocity.Y) or 0
-        local depth = math.clamp(6 + vy * 0.15, 6, 40)
-        local center = root.Position + Vector3.new(0, -3 - depth * 0.5, 0)
-        local ok, parts = pcall(function()
-            return workspace:GetPartBoundsInBox(
-                CFrame.new(center), Vector3.new(5, depth, 5), groundOverlap)
-        end)
-        if ok and type(parts) == "table" then
-            for _, part in ipairs(parts) do
-                if isFlatGround(part) then
-                    groundKeep[part] = true
-                    if groundSaved[part] == nil then
-                        groundSaved[part] = part.CanCollide
-                    end
-                    if part.CanCollide then
-                        pcall(function() part.CanCollide = false end)
-                    end
-                end
-            end
-        end
-
-        -- Restore parts that are no longer under the player.
-        for part, prev in pairs(groundSaved) do
-            if not groundKeep[part] then
-                if part.Parent then
-                    pcall(function() part.CanCollide = prev end)
-                end
-                groundSaved[part] = nil
-            end
-        end
     end
 
     noclipReset = function()
@@ -5248,55 +4969,27 @@ do
         phaseRestore()
     end
 
-    connect(RunService.RenderStepped, function()
+    connect(RunService.Stepped, function()
         if not running then return end
-        if not Config.Noclip then
-            if phaseActive or next(groundSaved) ~= nil then phaseRestore() end
+        local active = Config.Noclip and Config.NoclipMode ~= "None"
+        if not active then
+            if next(phaseSaved) ~= nil then phaseRestore() end
             return
         end
-        local mode = Config.PhaseMode or "walls"
-        if phaseActive and phaseMode ~= mode then
-            phaseRestore()
-        end
-        if not phaseActive then
-            phaseActive = true
-            phaseMode = mode
-            phaseCharacter = LocalPlayer.Character
-            local root = phaseCharacter and phaseCharacter:FindFirstChild("HumanoidRootPart")
-            phaseLevel = (mode == "walls") and root and (root.Position.Y - 3) or nil
-        end
-
         local character = LocalPlayer.Character
-        if not character then return end
-        local root = character:FindFirstChild("HumanoidRootPart")
-
-        if mode == "ground" then
-            -- Ground mode: the character stays solid so walls still block.
-            if next(phaseSaved) ~= nil then phaseRestoreParts() end
-            if root then
-                phaseGroundStep(root, root.AssemblyLinearVelocity)
-            end
+        if not character then
+            if next(phaseSaved) ~= nil then phaseRestore() end
             return
         end
-
-        -- Walls and Both: character parts stop colliding.
-        if next(groundSaved) ~= nil then phaseGroundRestore() end
-
-        -- A late-loaded body or respawn gets a fresh floor anchor (walls only).
-        if phaseCharacter ~= character then
-            phaseRestoreParts()
-            phaseCharacter = character
-            if mode == "walls" then
-                phaseLevel = root and (root.Position.Y - 3) or nil
-            end
+        for part in pairs(phaseSaved) do
+            if not part or not part.Parent then phaseSaved[part] = nil end
         end
-
-        captureForPhase(character)
-
-        if mode == "walls" and root and phaseLevel then
-            local feetY = root.Position.Y - 3
-            if feetY < phaseLevel then
-                root.CFrame = root.CFrame * CFrame.new(0, phaseLevel - feetY, 0)
+        for _, v in ipairs(character:GetDescendants()) do
+            if v:IsA("BasePart") then
+                if phaseSaved[v] == nil then phaseSaved[v] = v.CanCollide end
+                if v.CanCollide then
+                    pcall(function() v.CanCollide = false end)
+                end
             end
         end
     end)
@@ -5331,9 +5024,7 @@ do
     local function walkFightResets(humanoid)
         if not humanoid then return end
         if walkBoundHumanoid == humanoid and #walkFightConns > 0 then
-            if humanoid.WalkSpeed ~= Config.WalkSpeed then
-                humanoid.WalkSpeed = Config.WalkSpeed
-            end
+            humanoid.WalkSpeed = Config.WalkSpeed
             return
         end
         walkForgetFights()
@@ -5345,9 +5036,7 @@ do
                 humanoid.WalkSpeed = Config.WalkSpeed
             end
         end)
-        if humanoid.WalkSpeed ~= Config.WalkSpeed then
-            humanoid.WalkSpeed = Config.WalkSpeed
-        end
+        humanoid.WalkSpeed = Config.WalkSpeed
     end
 
     connect(RunService.Heartbeat, function()
@@ -5355,6 +5044,7 @@ do
         local humanoid = walkHumanoid()
         if not humanoid then return end
         walkFightResets(humanoid) -- rebinds automatically after a respawn
+        humanoid.WalkSpeed = Config.WalkSpeed -- per-frame re-apply
     end)
 
     walkSpeedReset = function()
@@ -5398,13 +5088,7 @@ connect(RunService.RenderStepped, function()
     getYPlat().CFrame = CFrame.new(root.Position.X, Config.YTarget - 0.5, root.Position.Z)
 end)
 
-yLockReset = function()
-    Config.YLock = false
-    if yPlat then
-        pcall(function() yPlat:Destroy() end)
-        yPlat = nil
-    end
-end
+yLockReset = function() Config.YLock = false end
 
 --==== Name Tags (ESP billboards for other players in game, ported from dbTools.lua) ====
 local function isInGame(plr)
@@ -5441,24 +5125,19 @@ end
 
 local function destroyEspTag(plr)
     if not (plr and plr.Character) then return end
-    local head = plr.Character:FindFirstChild("Head")
-    if not head then return end
-    local t = head:FindFirstChild("ESP_Tag")
-    if t then pcall(function() t:Destroy() end) end
-end
-
--- Called when Name Tags turns on and every 0.5 s while it stays on. This
--- covers players already in game, respawns, and the IsInGame attribute
--- changing while a round starts or ends.
-nameTagsRefresh = function()
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if Config.NameTags and isInGame(plr) then
-            ensureEspTag(plr)
-        else
-            destroyEspTag(plr)
+    for _, h in ipairs(plr.Character:GetDescendants()) do
+        if typeof(h) == "Instance" and h.IsA and h.IsA("GuiObject") then
+            local t = h:FindFirstChild("ESP_Tag")
+            if t then pcall(function() t:Destroy() end) end
         end
     end
 end
+
+connect(Players.PlayerAdded, function(plr)
+    if Config.NameTags and isInGame(plr) then
+        task.defer(function() ensureEspTag(plr) end)
+    end
+end)
 
 nameTagsReset = function()
     Config.NameTags = false
@@ -5467,16 +5146,10 @@ nameTagsReset = function()
     end
 end
 
-connect(Players.PlayerAdded, function(plr)
-    if Config.NameTags then
-        task.defer(function()
-            if Config.NameTags then ensureEspTag(plr) end
-        end)
-    end
-end)
-
 if Config.NameTags then
-    nameTagsRefresh()
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if isInGame(plr) then ensureEspTag(plr) end
+    end
 end
 
 --==== Follow (teleport-list follow, ported from dbTools.lua) ====
@@ -5512,187 +5185,27 @@ end)
 
 followReset = function() Config.FollowEnabled = false end
 
---==== Saved Position lock (toggle TP button = keep teleported there) ====--
--- Clicking a saved position's TP button starts locking the character to that
--- CFrame every frame; clicking the same button again (or removing the row)
--- stops the lock.
-connect(RunService.RenderStepped, function()
-    if not running or not activePosition then return end
-    local root = localRoot()
-    if root and root.Parent then
-        pcall(function()
-            root.CFrame = activePosition.cf
-        end)
-    end
-end)
-
-do
---==== Disable 3D Rendering (ported from stizzyAP.lua) ====--
--- 3D off leaves a white backdrop behind the menu, so a black ScreenGui is
--- placed behind everything; turning it back on restores rendering and
--- destroys the backdrop.
-local disable3DBlack = nil
-
-local function set3DEnabled(enabled)
-    pcall(function()
-        RunService:Set3dRenderingEnabled(enabled)
-    end)
-    if enabled then
-        if disable3DBlack then
-            pcall(function() disable3DBlack:Destroy() end)
-            disable3DBlack = nil
-        end
-        return
-    end
-    if disable3DBlack and disable3DBlack.Parent then return end
-    pcall(function()
-        local sg = Instance.new("ScreenGui")
-        sg.Name = "AutoParryScratchV2_Black"
-        sg.IgnoreGuiInset = true
-        sg.ResetOnSpawn = false
-        sg.DisplayOrder = -1
-        local backdrop = Instance.new("Frame")
-        backdrop.Size = UDim2.fromScale(1, 1)
-        backdrop.BackgroundColor3 = Color3.new(0, 0, 0)
-        backdrop.BorderSizePixel = 0
-        backdrop.Parent = sg
-        sg.Parent = uiParent
-        disable3DBlack = sg
-    end)
-end
-
-disable3DApply = function(on)
-    if on then
-        set3DEnabled(false)
-    else
-        set3DEnabled(true)
-    end
-end
-end
-
-do
---==== Parry Range Ring (ported from stizzyAP.lua) ====--
--- A thin red outline on the floor around the player showing the effective
--- parry radius. It brightens/thickens while a tracked ball approaches and
--- follows the computed radius, otherwise the configured Parry Distance.
-local parryRingFolder = nil
-local parryRingAdornment = nil
-local parryRingShown = 0
-local parryRingRay = RaycastParams.new()
-parryRingRay.FilterType = Enum.RaycastFilterType.Exclude
-parryRingRay.IgnoreWater = true
-
-local function ensureParryRing()
-    if parryRingAdornment and parryRingAdornment.Parent then
-        return parryRingAdornment
-    end
-    local ok, created = pcall(function()
-        local folder = Instance.new("Folder")
-        folder.Name = "AutoParryScratchV2_Ring"
-        folder.Parent = uiParent
-        local a = Instance.new("CylinderHandleAdornment")
-        a.Name = "ParryRangeRing"
-        a.Adornee = workspace.Terrain
-        a.AlwaysOnTop = true
-        a.ZIndex = 1
-        a.Height = 0.05
-        a.Color3 = Color3.fromRGB(255, 80, 80)
-        a.Transparency = 0.55
-        a.Visible = false
-        a.Parent = folder
-        parryRingFolder = folder
-        parryRingAdornment = a
-        return a
-    end)
-    if ok then return created end
-    return nil
-end
-
-parryRingReset = function()
-    if parryRingAdornment then
-        pcall(function() parryRingAdornment.Visible = false end)
-    end
-    parryRingShown = 0
-end
-
-connect(RunService.RenderStepped, function(dt)
-    if not running then return end
-    if not Config.ParryRangeRing then
-        if parryRingAdornment and parryRingAdornment.Visible then
-            pcall(function() parryRingAdornment.Visible = false end)
-        end
-        parryRingShown = 0
-        return
-    end
-    local character = LocalPlayer.Character
-    local root = localRoot()
-    local hum = character and character:FindFirstChildWhichIsA("Humanoid")
-    if not (root and root.Parent and character) or (hum and hum.Health <= 0) then
-        if parryRingAdornment then
-            pcall(function() parryRingAdornment.Visible = false end)
-        end
-        return
-    end
-
-    local targetR = extraHooks.effectiveParryDistance()
-    local targeted = false
-    if Config.AutoParry and gBest and gBest.Radius and gBest.Radius > 0 then
-        targetR = gBest.Radius
-        targeted = gBest.Approaching == true
-    end
-    if targetR < 1 then targetR = 1 end
-    if parryRingShown <= 0 then
-        parryRingShown = targetR
-    else
-        parryRingShown = parryRingShown + (targetR - parryRingShown) * math.min(1, (dt or 0.016) * 12)
-    end
-
-    local floorPos
-    pcall(function()
-        parryRingRay.FilterDescendantsInstances = { character, workspace.CurrentCamera }
-        local hit = workspace:Raycast(root.Position, Vector3.new(0, -40, 0), parryRingRay)
-        floorPos = hit and hit.Position or (root.Position - Vector3.new(0, 3, 0))
-    end)
-    if not floorPos then floorPos = root.Position - Vector3.new(0, 3, 0) end
-    floorPos = floorPos + Vector3.new(0, 0.12, 0)
-
-    local a = ensureParryRing()
-    if not a then return end
-    local width = targeted and 0.7 or 0.4
-    a.Radius = parryRingShown
-    a.InnerRadius = math.max(parryRingShown - width, 0)
-    a.CFrame = CFrame.new(floorPos) * CFrame.Angles(math.pi / 2, 0, 0)
-    a.Transparency = targeted and 0.15 or 0.55
-    a.Visible = true
-end)
-
-extraHooks.parryRingReset = parryRingReset
-extraHooks.parryRingCleanup = function()
-    extraHooks.parryRingReset()
-    if parryRingFolder then
-        pcall(function() parryRingFolder:Destroy() end)
-        parryRingFolder = nil
-    end
-    parryRingAdornment = nil
-end
-end
-
-do
 --==== Auto Curve (ported directly from stizzyAP.lua) ====--
+RuntimeLog.Log("SECTION", "Auto Curve definitions begin")--
 -- Picks the exact same curve direction stizzyAP.lua turns the camera to,
 -- but here the direction is substituted into the game's own cam-look
 -- replicator table (CamLookReplicator.CurrentCamLook). The real camera is
 -- never modified, so the player's view stays completely still while the
 -- server still receives the same aim vector.
--- Modes: random, nearest, farthest, randomplayer, up.
+-- Modes: random, nearest, farthest, randomplayer, up, nearestup.
 local autoCurveAimDir = nil
 local autoCurveAimUntil = 0
-local autoCurveRandomModes = { "nearest", "farthest", "randomplayer", "up" }
+local autoCurveRandomModes = { "nearest", "farthest", "randomplayer", "up", "nearestup" }
 local autoCurveReplicator = nil
 local autoCurveReplicatorState = nil
 local autoCurveReplicatorOriginalMt = nil
 local autoCurveReplicatorChecked = false
 local autoCurveReplicatorNextTry = 0
+
+local function isPlayerInMatch(plr)
+    if not plr or plr == LocalPlayer then return false end
+    return plr:GetAttribute("IsInGame") == true
+end
 
 local function autoCurveCurveDir()
     local cam = workspace.CurrentCamera
@@ -5706,11 +5219,13 @@ local function autoCurveCurveDir()
     end
     local mode = Config.AutoCurveMode or "random"
     if mode == "random" then
-        mode = autoCurveRandomModes[math.random(4)]
+        mode = autoCurveRandomModes[math.random(#autoCurveRandomModes)]
     end
     if mode == "up" then
         return (flat * 0.45 + Vector3.yAxis * 0.9).Unit
     end
+    local nearestUp = (mode == "nearestup")
+    if nearestUp then mode = "nearest" end
     if mode ~= "nearest" and mode ~= "farthest" and mode ~= "randomplayer" then
         mode = "randomplayer"
     end
@@ -5718,11 +5233,11 @@ local function autoCurveCurveDir()
     local hrp = character and getHRP(character)
     if not (hrp and hrp.Parent) then return nil end
 
-    -- Player modes consider every other player in the server (like dbTools'
-    -- full teleport list), not just players within a live round or 300 studs.
+    -- Player modes only consider players currently in the match, using the
+    -- same IsInGame check as dbSmallTools.lua's in-match player list.
     local best, bestValue = nil, nil
     for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer then
+        if isPlayerInMatch(plr) then
             local chr = plr.Character
             local root = chr and getHRP(chr)
             local hum = chr and chr:FindFirstChildOfClass("Humanoid")
@@ -5743,6 +5258,16 @@ local function autoCurveCurveDir()
         end
     end
     if not best then return nil end
+    if nearestUp then
+        local delta = best.Position - cf.Position
+        local flatTarget = Vector3.new(delta.X, 0, delta.Z)
+        if flatTarget.Magnitude > 0.01 then
+            flatTarget = flatTarget.Unit
+        else
+            flatTarget = flat
+        end
+        return (flatTarget * 0.45 + Vector3.yAxis * 0.9).Unit
+    end
     local dir = best.Position - cf.Position
     if dir.Magnitude < 0.001 then return nil end
     return dir.Unit
@@ -5890,252 +5415,6 @@ local function autoCurveStep(now)
     end
 end
 
-extraHooks.autoCurveStep = autoCurveStep
-extraHooks.autoCurveCleanup = autoCurveCleanup
-
-end
-
-do
---==== Auto Play (accept "Yes" / "Agree" question prompts) ====--
--- Games ask questions through TextButtons, ImageButtons, or icon buttons whose
--- label lives in a child TextLabel (the dump showed PlayerGui.PROMPT's
--- ImageButton Name="Yes" with TextLabel "Yes"). When Auto Play is on, find a
--- visible affirmative button and activate it. Activation tries executor signal
--- helpers first (bypasses input sinks / overlays), then falls back to real
--- mouse/touch injection, cycling methods if a prompt persists.
-local autoPlayAcceptWords = {
-    yes = true, y = true, yea = true, yeah = true, yep = true, yup = true,
-    agree = true, iagree = true, accept = true, confirm = true,
-    ok = true, okay = true, allow = true, sure = true,
-    proceed = true, continue = true, resume = true, retry = true,
-    replay = true, again = true, playagain = true, tryagain = true,
-    gotit = true, next = true,
-}
-local autoPlayClicked = {}
-local autoPlayAttempts = {}
-local autoPlayNextScan = 0
-local autoPlayNextClean = 0
-local autoPlayTouchSeq = 0
-
-local function autoPlayNormalize(text)
-    local t = string.lower(text or "")
-    t = t:gsub("<.->", "")
-    t = t:gsub("[%s%p]", "")
-    t = t:gsub("button$", "")
-    t = t:gsub("btn$", "")
-    t = t:gsub("text$", "")
-    return t
-end
-
-local function autoPlayIsAccept(text)
-    local t = autoPlayNormalize(text)
-    if t == "" or #t > 24 then return false end
-    if autoPlayAcceptWords[t] then return true end
-    if t:sub(1, 3) == "yes" then return true end
-    if t:sub(1, 5) == "agree" then return true end
-    if t:sub(1, 6) == "accept" then return true end
-    return false
-end
-
-local function autoPlayShown(obj)
-    local node = obj
-    while node and node ~= game do
-        if node:IsA("GuiObject") then
-            if not node.Visible then return false end
-        elseif node:IsA("LayerCollector") then
-            local ok, enabled = pcall(function() return node.Enabled end)
-            if ok and enabled == false then return false end
-        elseif node:IsA("PlayerGui") then
-            break
-        end
-        node = node.Parent
-    end
-    return true
-end
-
-local function autoPlayButtonIsAccept(obj)
-    if autoPlayIsAccept(obj.Name) then return true end
-    if obj:IsA("TextButton") and autoPlayIsAccept(obj.Text) then return true end
-    -- ImageButton prompts often keep their label in a child TextLabel.
-    local ok, desc = pcall(function() return obj:GetDescendants() end)
-    if ok and desc then
-        local checked = 0
-        for _, child in ipairs(desc) do
-            checked = checked + 1
-            if checked > 12 then break end
-            if child:IsA("TextLabel") or child:IsA("TextButton") then
-                local childText = child.Text
-                if autoPlayIsAccept(childText) then return true end
-            end
-        end
-    end
-    return false
-end
-
-local function autoPlayFire(signal)
-    if not signal then return false end
-    local sigType = (typeof and typeof(signal)) or type(signal)
-    if sigType ~= "RBXScriptSignal" then return false end
-    if type(firesignal) == "function" then
-        local ok = pcall(firesignal, signal)
-        if ok then return true end
-    end
-    if type(getconnections) == "function" then
-        local ok, conns = pcall(getconnections, signal)
-        if ok and type(conns) == "table" and #conns > 0 then
-            local fired = false
-            for _, conn in ipairs(conns) do
-                if type(conn) == "table" then
-                    if type(conn.Fire) == "function" then
-                        if pcall(function() conn:Fire() end) then fired = true end
-                    elseif type(conn.Function) == "function" then
-                        if pcall(conn.Function) then fired = true end
-                    end
-                end
-            end
-            if fired then return true end
-        end
-    end
-    return false
-end
-
-local function autoPlayTouchTap(x, y)
-    autoPlayTouchSeq = autoPlayTouchSeq % 99999 + 1
-    local id = 600000 + autoPlayTouchSeq
-    pcall(function()
-        VirtualInputManager:SendTouchEvent(id, Enum.UserInputState.Begin.Value, x, y)
-    end)
-    task.delay(0.05, function()
-        pcall(function()
-            VirtualInputManager:SendTouchEvent(id, Enum.UserInputState.End.Value, x, y)
-        end)
-    end)
-end
-
-local function autoPlayMouseTap(x, y)
-    -- VirtualInputManager:SendMouseMoveEvent(x, y, layerCollector) takes 3
-    -- args and SendMouseButtonEvent needs the trailing repeatCount (1), so the
-    -- earlier (x, y, 0, game) call errored and left the cursor in place.
-    pcall(function()
-        VirtualInputManager:SendMouseMoveEvent(x, y, nil)
-    end)
-    task.delay(0.02, function()
-        pcall(function()
-            VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, nil, 1)
-        end)
-        task.delay(0.05, function()
-            pcall(function()
-                VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, nil, 1)
-            end)
-        end)
-    end)
-end
-
-local function autoPlayActivate(obj, x, y, attempt)
-    -- Attempt 1 uses a real pointer tap first (cursor visibly lands on the
-    -- button); later attempts cycle signal helpers for prompts covered by an
-    -- input sinker or overlay, then the other input family.
-    local step = (attempt - 1) % 5 + 1
-    if step == 1 then
-        if IS_TOUCH_DEVICE then
-            autoPlayTouchTap(x, y)
-        else
-            autoPlayMouseTap(x, y)
-        end
-        return
-    elseif step == 2 then
-        if autoPlayFire(obj.MouseButton1Click) then return end
-    elseif step == 3 then
-        if autoPlayFire(obj.Activated) then return end
-    elseif step == 4 then
-        if autoPlayFire(obj.MouseButton1Down) then return end
-    elseif step == 5 then
-        if IS_TOUCH_DEVICE then
-            autoPlayMouseTap(x, y)
-        else
-            autoPlayTouchTap(x, y)
-        end
-        return
-    end
-    -- Signal helper unavailable or had no effect: fall through to a real tap.
-    if IS_TOUCH_DEVICE then
-        autoPlayTouchTap(x, y)
-    else
-        autoPlayMouseTap(x, y)
-    end
-end
-
--- AbsolutePosition is relative to the ScreenGui's layer origin. When a
--- ScreenGui has IgnoreGuiInset=false (the game's PROMPT GUI does), that layer
--- starts below the top bar (~58px on mobile), while VirtualInputManager mouse
--- and touch coordinates are screen pixels. Add the GuiService inset so taps
--- land on the button instead of above it.
-local function autoPlayScreenInset(obj)
-    local node = obj
-    while node and node ~= game do
-        if node:IsA("ScreenGui") then
-            local ok, ignore = pcall(function() return node.IgnoreGuiInset end)
-            if ok and ignore then return Vector2.zero end
-            break
-        end
-        node = node.Parent
-    end
-    local ok, topLeft = pcall(function() return GuiService:GetGuiInset() end)
-    if ok and typeof(topLeft) == "Vector2" then
-        return topLeft
-    end
-    return Vector2.zero
-end
-
-local function autoPlayStep(now)
-    if now < autoPlayNextScan then return end
-    autoPlayNextScan = now + 0.15
-
-    if now >= autoPlayNextClean then
-        autoPlayNextClean = now + 5
-        for button, clickedAt in pairs(autoPlayClicked) do
-            if now - clickedAt > 5 then
-                autoPlayClicked[button] = nil
-                autoPlayAttempts[button] = nil
-            end
-        end
-    end
-
-    local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-    if not playerGui then return end
-    local camera = workspace.CurrentCamera
-    local viewport = camera and camera.ViewportSize or Vector2.new(1280, 720)
-
-    for _, obj in ipairs(playerGui:GetDescendants()) do
-        if obj:IsA("GuiButton")
-            and (autoPlayClicked[obj] or 0) + 1.2 <= now
-            and not (gui and obj:IsDescendantOf(gui))
-            and autoPlayShown(obj) then
-            local okGeom, pos, size = pcall(function()
-                return obj.AbsolutePosition, obj.AbsoluteSize
-            end)
-            if okGeom and size.X > 4 and size.Y > 4 then
-                local inset = autoPlayScreenInset(obj)
-                local tapX = pos.X + size.X * 0.5 + inset.X
-                local tapY = pos.Y + size.Y * 0.5 + inset.Y
-                if tapX >= 0 and tapY >= 0
-                    and tapX <= viewport.X + 1 and tapY <= viewport.Y + 1
-                    and autoPlayButtonIsAccept(obj) then
-                    local attempt = (autoPlayAttempts[obj] or 0) + 1
-                    autoPlayAttempts[obj] = attempt
-                    autoPlayClicked[obj] = now
-                    autoPlayActivate(obj, tapX, tapY, attempt)
-                    return -- one prompt per scan; the next tick picks up the next
-                end
-            end
-        end
-    end
-end
-
-extraHooks.autoPlayStep = autoPlayStep
-
-end
-
 local function hasHighWinPlayer(minWins)
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer and plr.UserId ~= LocalPlayer.UserId then
@@ -6168,6 +5447,9 @@ local function hasHighWinPlayer(minWins)
 end
 
 --==== Auto Rejoin ====--
+RuntimeLog.Log("SECTION", "Auto Rejoin definitions begin")
+local LATENCY_REJOIN_WAIT = 60
+local LATENCY_CLEAR_GRACE = 2
 local function initAutoRejoin()
     -- Rejoins after a kick or disconnect.
     --   exact - the same server (same JobId)
@@ -6180,17 +5462,50 @@ local function initAutoRejoin()
         promptError = false,
         playerGone = false,
         cachedJob = nil,
+        attemptedJobs = {},
         fetching = false,
         nextFetch = 0,
         pollAt = 0,
         delayEnd = nil,
         winCheckAt = 0,
         winHit = false,
+        latencyDeadline = nil,
+        latencySavedDelay = nil,
+        latencyLowAt = nil,
+        latencyPing = nil,
+        latencyCheckAt = 0,
+        latencyPingItem = nil,
     }
     local ServerJson = game:GetService("HttpService")
     local GuiService = game:GetService("GuiService")
     local TeleportService = game:GetService("TeleportService")
     local Localization = game:GetService("LocalizationService")
+    local StatsService = nil
+    pcall(function() StatsService = game:GetService("Stats") end)
+
+    local function readLatencyMs()
+        if StatsService then
+            if not rejoinState.latencyPingItem then
+                local ok, item = pcall(function()
+                    return StatsService.Network.ServerStatsItem["Data Ping"]
+                end)
+                if ok and item then rejoinState.latencyPingItem = item end
+            end
+            if rejoinState.latencyPingItem then
+                local ok, value = pcall(function()
+                    return rejoinState.latencyPingItem:GetValue()
+                end)
+                if ok and type(value) == "number" and value == value then
+                    return value
+                end
+            end
+        end
+        local ok, seconds = pcall(function() return LocalPlayer:GetNetworkPing() end)
+        if ok and type(seconds) == "number" and seconds == seconds and seconds >= 0 then
+            return seconds * 1000
+        end
+        return nil
+    end
     local FATAL_CODES = {
         "DisconnectSecurityKeyMismatch",
         "DisconnectNewSecurityKeyMismatch",
@@ -6239,11 +5554,84 @@ local function initAutoRejoin()
         return nil
     end
 
+    -- Recent-server history: remembered on-device so New mode does not bounce
+    -- straight back to the server it just left (or pick the same "best"
+    -- server again after a failed teleport).
+    local REJOIN_HISTORY_PATH =
+        "CBN_AutoRejoin_RecentServers_oldap_AutoRejoin_FollowBall_basicAP_Spam.txt"
+    local REJOIN_HISTORY_TTL = 15 * 60
+    local REJOIN_HISTORY_MAX = 40
+    local recentServers = {}
+
+    local function pruneRecentServers(now)
+        now = now or os.time()
+        for id, seenAt in pairs(recentServers) do
+            if type(id) ~= "string" or type(seenAt) ~= "number"
+                or now - seenAt > REJOIN_HISTORY_TTL then
+                recentServers[id] = nil
+            end
+        end
+    end
+
+    local function loadRecentServers()
+        if not (Persistence and Persistence.Available
+            and type(Persistence.ReadFn) == "function") then
+            return
+        end
+        local ok, text = pcall(Persistence.ReadFn, REJOIN_HISTORY_PATH)
+        if not ok or type(text) ~= "string" then return end
+        local now = os.time()
+        for line in string.gmatch(text, "[^\r\n]+") do
+            local id, stamp = string.match(line, "^([%w%-]+)|(%d+)$")
+            local seenAt = tonumber(stamp)
+            if id and id ~= "" and seenAt and now - seenAt <= REJOIN_HISTORY_TTL then
+                recentServers[id] = seenAt
+            end
+        end
+    end
+
+    local function saveRecentServers()
+        if not (Persistence and Persistence.Available
+            and type(Persistence.WriteFn) == "function") then
+            return
+        end
+        local now = os.time()
+        pruneRecentServers(now)
+        local entries = {}
+        for id, seenAt in pairs(recentServers) do
+            entries[#entries + 1] = { id = id, seenAt = seenAt }
+        end
+        table.sort(entries, function(a, b)
+            if a.seenAt ~= b.seenAt then return a.seenAt > b.seenAt end
+            return a.id < b.id
+        end)
+        local lines = {}
+        for i = 1, math.min(#entries, REJOIN_HISTORY_MAX) do
+            lines[#lines + 1] = entries[i].id .. "|" .. tostring(entries[i].seenAt)
+        end
+        pcall(Persistence.WriteFn, REJOIN_HISTORY_PATH, table.concat(lines, "\n"))
+    end
+
+    local function rememberServers(...)
+        local now = os.time()
+        local changed = false
+        for i = 1, select("#", ...) do
+            local id = select(i, ...)
+            if type(id) == "string" and id ~= "" then
+                recentServers[id] = now
+                changed = true
+            end
+        end
+        if changed then saveRecentServers() end
+    end
+
+    loadRecentServers()
+
     -- Closest-region server picking (New mode):
     --  1. Public server list for player counts (> 6 players, not full).
     --  2. RoValra public API maps each JobId to its datacenter region.
     --  3. Pick your own country first, then EU countries (UK, France, Germany,
-    --     Netherlands, ...). Roblox matchmaking is the last fallback.
+    --     Netherlands, ...), skipping recently used and already-failed servers.
     local EU_PRIORITY = {
         "GB", "IE", "FR", "BE", "NL", "DE", "LU", "CH", "AT",
         "ES", "PT", "IT", "DK", "SE", "NO", "FI", "PL", "CZ",
@@ -6256,6 +5644,8 @@ local function initAutoRejoin()
         ["Denmark"] = "DK", ["Sweden"] = "SE", ["Norway"] = "NO",
         ["Finland"] = "FI", ["Poland"] = "PL",
         ["Czech Republic"] = "CZ", ["Czechia"] = "CZ",
+        ["United States"] = "US", ["Brazil"] = "BR",
+        ["Philippines"] = "PH", ["Singapore"] = "SG",
     }
     local LOCALE_COUNTRY = {
         ["en-gb"] = "GB", ["en-us"] = "US", ["en-au"] = "AU", ["en-ca"] = "CA",
@@ -6322,7 +5712,7 @@ local function initAutoRejoin()
         if now < pickCooldownUntil then return nil end
         pickCooldownUntil = now + 4
         local body = rejoinHttpGet(string.format(
-            "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100",
+            "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100&excludeFullGames=true",
             game.PlaceId))
         if not body then return nil end
         local decoded
@@ -6335,20 +5725,21 @@ local function initAutoRejoin()
             if type(srv) == "table" and type(srv.id) == "string" and srv.id ~= game.JobId then
                 local playing = tonumber(srv.playing) or 0
                 local maxPlayers = tonumber(srv.maxPlayers) or 0
-                if playing > 0 and (maxPlayers <= 0 or playing < maxPlayers) then
+                -- Death Ball caps servers at 10. If the API omits maxPlayers,
+                -- assume that cap and never select a full server.
+                local cap = maxPlayers > 0 and maxPlayers or 10
+                if playing > 0 and playing < cap then
                     list[#list + 1] = {
                         id = srv.id,
                         playing = playing,
+                        maxPlayers = cap,
                         ping = tonumber(srv.ping) or math.huge,
                     }
                 end
             end
         end
-        -- Busy servers (over 6 players) first so they get region lookup first.
+        -- Fullest joinable servers first so they get region lookup first.
         table.sort(list, function(a, b)
-            local aOver = a.playing > 6
-            local bOver = b.playing > 6
-            if aOver ~= bOver then return aOver end
             if a.playing ~= b.playing then return a.playing > b.playing end
             return a.ping < b.ping
         end)
@@ -6389,44 +5780,257 @@ local function initAutoRejoin()
         return regions
     end
 
-    local function pickNewServer()
-        if picking then return nil end
-        picking = true
-        local servers = fetchPublicServers()
-        if not servers or #servers == 0 then
-            picking = false
-            return nil
+    -- In-game ServerSelector server list, read without opening the GUI:
+    --   Values.SERVER_SELECTOR_TYPE:Get() -> serverType ("StandardBeginner")
+    --   Actions.GET_SERVER_LIST:Invoke(serverType) -> success, data, canReserve
+    -- data is keyed by country plus "All". Each entry has JobId, ServerType,
+    -- ServerMapKey, PlayerCount, MaxPlayers, Country and Meta.Region.
+    -- Actions.JOIN_SERVER_FROM_LIST:Fire(serverType, serverMapKey, jobId) is
+    -- the same action the row JOIN button uses.
+    local ingameJoinTargets = {}
+    local ingameActions = nil
+
+    local function getIngameActions()
+        if ingameActions then return ingameActions end
+        local ok, actions = pcall(function()
+            local replicatedStorage = game:GetService("ReplicatedStorage")
+            local module = replicatedStorage:FindFirstChild("Actions")
+            if not module then return nil end
+            return require(module)
+        end)
+        if ok and type(actions) == "table" then
+            ingameActions = actions
+            return ingameActions
         end
-        local regions = annotateRegions(servers)
-        picking = false
-        local priority = priorityCountries()
-        -- 1) Own region first, then EU countries, with more than 6 players.
-        for _, country in ipairs(priority) do
-            local best, bestPing = nil, math.huge
-            for _, srv in ipairs(servers) do
-                if regions[srv.id] == country and srv.playing > 6 then
-                    if srv.ping < bestPing
-                        or (srv.ping == bestPing and best and srv.playing > best.playing) then
-                        best, bestPing = srv, srv.ping
+        return nil
+    end
+
+    local function fetchIngameServers()
+        local ok, list = pcall(function()
+            local replicatedStorage = game:GetService("ReplicatedStorage")
+            local valuesModule = replicatedStorage:FindFirstChild("Values")
+            local actions = getIngameActions()
+            if not valuesModule or not actions then return nil end
+            local values = require(valuesModule)
+            local selector = values and values.SERVER_SELECTOR_TYPE
+            local serverType = nil
+            if selector ~= nil then
+                if type(selector.Get) == "function" then
+                    serverType = selector:Get()
+                elseif type(selector) == "string" then
+                    serverType = selector
+                end
+            end
+            if type(serverType) ~= "string" or serverType == "" then return nil end
+            local remote = actions.GET_SERVER_LIST
+            if not remote then return nil end
+            local successFlag, data = remote:Invoke(serverType)
+            if not successFlag or type(data) ~= "table" then return nil end
+            local entries = data.All
+            if type(entries) ~= "table" then
+                entries = {}
+                for key, group in pairs(data) do
+                    if key ~= "All" and type(group) == "table" then
+                        for _, item in ipairs(group) do
+                            entries[#entries + 1] = item
+                        end
                     end
                 end
             end
-            if best then return best.id end
+            local servers, regions, joinTargets, seen = {}, {}, {}, {}
+            for _, item in ipairs(entries) do
+                if type(item) == "table" and type(item.JobId) == "string"
+                    and item.JobId ~= "" and item.JobId ~= game.JobId
+                    and not seen[item.JobId] then
+                    local playing = tonumber(item.PlayerCount) or 0
+                    local maxPlayers = tonumber(item.MaxPlayers) or 0
+                    -- Death Ball caps servers at 10. If the API omits
+                    -- maxPlayers, assume that cap and never pick a full server.
+                    local cap = maxPlayers > 0 and maxPlayers or 10
+                    if playing > 0 and playing < cap then
+                        seen[item.JobId] = true
+                        local country = item.Country
+                        local code = nil
+                        if type(country) == "string" then
+                            code = COUNTRY_NAMES[country]
+                            if not code and #country == 2 then
+                                code = string.upper(country)
+                            end
+                        end
+                        local region = nil
+                        if type(item.Meta) == "table"
+                            and type(item.Meta.Region) == "string" then
+                            region = item.Meta.Region
+                        end
+                        servers[#servers + 1] = {
+                            id = item.JobId,
+                            playing = playing,
+                            maxPlayers = cap,
+                            ping = math.huge,
+                            country = code,
+                            region = region,
+                        }
+                        if code then regions[item.JobId] = code end
+                        joinTargets[item.JobId] = {
+                            serverType = item.ServerType or serverType,
+                            serverMapKey = item.ServerMapKey,
+                        }
+                    end
+                end
+            end
+            table.sort(servers, function(a, b)
+                if a.playing ~= b.playing then return a.playing > b.playing end
+                return a.id < b.id
+            end)
+            return { servers = servers, regions = regions, joinTargets = joinTargets }
+        end)
+        if not ok or type(list) ~= "table" or #list.servers == 0 then
+            RuntimeLog.Log("REJOIN", "in-game server list unavailable; using public list")
+            return nil
         end
-        -- 2) Same regions even with 6 or fewer players: pick the fullest one.
-        for _, country in ipairs(priority) do
+        for id, target in pairs(list.joinTargets) do
+            ingameJoinTargets[id] = target
+        end
+        RuntimeLog.Log("REJOIN", string.format(
+            "in-game server list servers=%d", #list.servers))
+        return list
+    end
+
+    local function pickNewServer()
+        if picking then return nil end
+        picking = true
+        local servers, regions
+        local source = Config.AutoRejoinServerList or "ingame"
+        local ingame = nil
+        if source == "public" then
+            RuntimeLog.Log("REJOIN", "server list source=public (setting)")
+        else
+            ingame = fetchIngameServers()
+        end
+        if ingame then
+            servers = ingame.servers
+            regions = ingame.regions
+        else
+            servers = fetchPublicServers()
+            if not servers or #servers == 0 then
+                picking = false
+                return nil
+            end
+            regions = annotateRegions(servers)
+        end
+        picking = false
+        local priority = priorityCountries()
+        local now = os.time()
+
+        local function recentTime(id)
+            local seenAt = recentServers[id]
+            if type(seenAt) == "number" and now - seenAt <= REJOIN_HISTORY_TTL then
+                return seenAt
+            end
+            return nil
+        end
+
+        local function usable(id, skipRecent, skipAttempted)
+            if type(id) ~= "string" or id == "" or id == game.JobId then return false end
+            if skipAttempted and rejoinState.attemptedJobs[id] then return false end
+            if skipRecent and recentTime(id) ~= nil then return false end
+            return true
+        end
+
+        local function fullerOrLowerPing(srv, best)
+            if not best then return true end
+            if srv.playing ~= best.playing then return srv.playing > best.playing end
+            return srv.ping < best.ping
+        end
+
+        local function pickByRegion(skipRecent, skipAttempted)
+            -- Region priority comes first: own country, then EU countries.
+            -- Within that region, pick the fullest joinable server (9/10
+            -- first, then 8, 7, ...), using lower ping only as a tie-breaker.
+            for _, country in ipairs(priority) do
+                local best = nil
+                for _, srv in ipairs(servers) do
+                    if regions[srv.id] == country
+                        and usable(srv.id, skipRecent, skipAttempted)
+                        and fullerOrLowerPing(srv, best) then
+                        best = srv
+                    end
+                end
+                if best then return best.id end
+            end
+            return nil
+        end
+
+        local function pickRecentByRegion(skipAttempted)
+            -- Queue fallback: reuse a previously joined preferred-region
+            -- server before considering another region. Fullest server wins;
+            -- equal populations rotate through the oldest queued entry.
+            for _, country in ipairs(priority) do
+                local best, bestSeen = nil, nil
+                for _, srv in ipairs(servers) do
+                    local seenAt = recentTime(srv.id)
+                    if regions[srv.id] == country and seenAt
+                        and usable(srv.id, false, skipAttempted) then
+                        if not best
+                            or srv.playing > best.playing
+                            or (srv.playing == best.playing
+                                and (seenAt < bestSeen
+                                    or (seenAt == bestSeen and srv.ping < best.ping))) then
+                            best, bestSeen = srv, seenAt
+                        end
+                    end
+                end
+                if best then return best.id end
+            end
+            return nil
+        end
+
+        local function pickAnyServer(skipRecent, skipAttempted)
+            -- Fallback when region lookup fails/omits servers: still pick a
+            -- real public server, never the current one.
             local best = nil
             for _, srv in ipairs(servers) do
-                if regions[srv.id] == country then
+                if usable(srv.id, skipRecent, skipAttempted) then
                     if not best or srv.playing > best.playing
                         or (srv.playing == best.playing and srv.ping < best.ping) then
                         best = srv
                     end
                 end
             end
-            if best then return best.id end
+            return best and best.id or nil
         end
-        return nil
+
+        local function pickAnyRecent(skipAttempted)
+            local best, bestSeen = nil, nil
+            for _, srv in ipairs(servers) do
+                local seenAt = recentTime(srv.id)
+                if seenAt and usable(srv.id, false, skipAttempted) then
+                    if not best
+                        or srv.playing > best.playing
+                        or (srv.playing == best.playing
+                            and (seenAt < bestSeen
+                                or (seenAt == bestSeen and srv.ping < best.ping))) then
+                        best, bestSeen = srv, seenAt
+                    end
+                end
+            end
+            return best and best.id or nil
+        end
+
+        -- Queue order (fullest joinable server first within each region):
+        -- 1) fresh server in preferred region
+        -- 2) previously joined server queued in preferred region
+        -- 3) fresh server in another region
+        -- 4) previously joined server queued in another region
+        -- 5) retry a preferred-region server already attempted this loop
+        -- 6) any remaining server
+        return pickByRegion(true, true)
+            or pickRecentByRegion(true)
+            or pickAnyServer(true, true)
+            or pickAnyRecent(true)
+            or pickByRegion(true, false)
+            or pickRecentByRegion(false)
+            or pickAnyServer(false, false)
     end
 
     local function refreshRejoinServer()
@@ -6450,24 +6054,50 @@ local function initAutoRejoin()
                 TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, player)
             end)
         end
+        local function usableTarget(id)
+            return type(id) == "string" and id ~= "" and id ~= game.JobId
+                and not rejoinState.attemptedJobs[id]
+        end
+
         local jobId = rejoinState.cachedJob
         rejoinState.cachedJob = nil
-        if type(jobId) ~= "string" or jobId == "" or jobId == game.JobId then
+        if not usableTarget(jobId) then
             local okPick, picked = pcall(pickNewServer)
-            if okPick and type(picked) == "string" then
+            if okPick and usableTarget(picked) then
                 jobId = picked
+            else
+                jobId = nil
             end
         end
+        if not jobId then
+            RuntimeLog.Log("REJOIN", "new server: no different public server available yet")
+            return false
+        end
+
+        -- Remember both servers before the teleport call: the next script
+        -- launch reads this file, and a failed teleport in this loop will not
+        -- select the same target again.
+        rejoinState.attemptedJobs[jobId] = true
+        rememberServers(game.JobId, jobId)
+        -- Use the game's own join action (same as the row JOIN button) when
+        -- the target came from the in-game server list.
+        local source = Config.AutoRejoinServerList or "ingame"
+        local target = source ~= "public" and ingameJoinTargets[jobId] or nil
+        local actions = getIngameActions()
         local ok = false
-        if type(jobId) == "string" and jobId ~= "" and jobId ~= game.JobId then
+        if target and actions and actions.JOIN_SERVER_FROM_LIST then
+            ok = pcall(function()
+                actions.JOIN_SERVER_FROM_LIST:Fire(
+                    target.serverType, target.serverMapKey, jobId)
+            end)
+        end
+        if not ok then
             ok = pcall(function()
                 TeleportService:TeleportToPlaceInstance(game.PlaceId, jobId, player)
             end)
         end
         if not ok then
-            -- Last resort: normal matchmaking join (Roblox picks the closest
-            -- region to you).
-            ok = pcall(function() TeleportService:Teleport(game.PlaceId, player) end)
+            RuntimeLog.Log("REJOIN", "new server teleport failed target=" .. tostring(jobId))
         end
         return ok
     end
@@ -6495,8 +6125,6 @@ local function initAutoRejoin()
         if rejoinState.retrying or not Config.AutoRejoin then return end
         -- While the Activate-after-duration timer runs, wait for it.
         if rejoinState.delayEnd ~= nil then return end
-        RuntimeLog.Log("REJOIN", "startRejoinLoop force=" .. tostring(force)
-            .. " mode=" .. tostring(Config.AutoRejoinMode))
         rejoinState.retrying = true
         task.spawn(function()
             for _ = 1, 15 do
@@ -6514,11 +6142,21 @@ local function initAutoRejoin()
     -- the countdown ends, or with the delay OFF, it rejoins right away.
     autoRejoinForce = function()
         if not Config.AutoRejoin then return end
+        if rejoinState.latencyDeadline ~= nil then
+            -- The latency countdown keeps priority. Remember any new normal
+            -- delay so it can resume if latency drops before the countdown ends.
+            if Config.AutoRejoinDelayOn then
+                local total = totalDelay()
+                rejoinState.latencySavedDelay = total > 0 and total or nil
+            else
+                rejoinState.latencySavedDelay = nil
+            end
+            return
+        end
         if Config.AutoRejoinDelayOn then
             local total = totalDelay()
             if total > 0 then
                 rejoinState.delayEnd = os.clock() + total
-                RuntimeLog.Log("REJOIN", "timer set seconds=" .. tostring(total))
                 return
             end
         end
@@ -6594,6 +6232,11 @@ local function initAutoRejoin()
             rejoinState.delayEnd = nil
             rejoinState.winCheckAt = 0
             rejoinState.winHit = false
+            rejoinState.latencyDeadline = nil
+            rejoinState.latencySavedDelay = nil
+            rejoinState.latencyLowAt = nil
+            rejoinState.latencyPing = nil
+            rejoinState.latencyCheckAt = 0
             return
         end
         local now = os.clock()
@@ -6605,7 +6248,7 @@ local function initAutoRejoin()
         local winRequired = nil
         if Config.AutoRejoinMinWinsOn == true then
             winRequired = math.clamp(
-                math.floor(tonumber(Config.AutoRejoinMinWins) or 1000), 1, 999999)
+                math.floor(tonumber(Config.AutoRejoinMinWins) or 1500), 1, 999999)
             if now >= rejoinState.winCheckAt then
                 rejoinState.winCheckAt = now + 0.5
                 rejoinState.winHit = hasHighWinPlayer(winRequired)
@@ -6614,16 +6257,87 @@ local function initAutoRejoin()
             rejoinState.winCheckAt = 0
             rejoinState.winHit = false
         end
+
+        -- Latency rule: when ping stays at or above the limit, run a 60s
+        -- countdown. It pauses the Activate-after-duration timer while active,
+        -- so it has priority over that timer.
+        local latencyRequired = nil
+        if Config.AutoRejoinLatencyOn == true then
+            latencyRequired = math.clamp(
+                math.floor(tonumber(Config.AutoRejoinMaxLatency) or 200),
+                0, 999999999)
+        end
+        if latencyRequired ~= nil then
+            if now >= rejoinState.latencyCheckAt then
+                rejoinState.latencyCheckAt = now + 0.25
+                local raw = readLatencyMs()
+                if raw then
+                    if rejoinState.latencyPing then
+                        rejoinState.latencyPing = rejoinState.latencyPing * 0.6 + raw * 0.4
+                    else
+                        rejoinState.latencyPing = raw
+                    end
+                end
+            end
+            local latencyHit = rejoinState.latencyPing ~= nil
+                and rejoinState.latencyPing >= latencyRequired
+            if latencyHit then
+                rejoinState.latencyLowAt = nil
+                if rejoinState.latencyDeadline == nil then
+                    rejoinState.latencySavedDelay = rejoinState.delayEnd
+                        and math.max(0, rejoinState.delayEnd - now) or nil
+                    rejoinState.delayEnd = nil
+                    rejoinState.latencyDeadline = now + LATENCY_REJOIN_WAIT
+                end
+            elseif rejoinState.latencyDeadline ~= nil then
+                if not rejoinState.latencyLowAt then
+                    rejoinState.latencyLowAt = now
+                end
+                if now - rejoinState.latencyLowAt >= LATENCY_CLEAR_GRACE then
+                    rejoinState.latencyDeadline = nil
+                    rejoinState.latencyLowAt = nil
+                    if Config.AutoRejoinDelayOn and rejoinState.latencySavedDelay ~= nil then
+                        rejoinState.delayEnd = now + rejoinState.latencySavedDelay
+                    end
+                    rejoinState.latencySavedDelay = nil
+                end
+            else
+                rejoinState.latencyLowAt = nil
+            end
+        elseif rejoinState.latencyDeadline ~= nil then
+            rejoinState.latencyDeadline = nil
+            rejoinState.latencyLowAt = nil
+            if Config.AutoRejoinDelayOn and rejoinState.latencySavedDelay ~= nil then
+                rejoinState.delayEnd = now + rejoinState.latencySavedDelay
+            end
+            rejoinState.latencySavedDelay = nil
+        end
+        if latencyRequired == nil then
+            rejoinState.latencyPing = nil
+            rejoinState.latencyCheckAt = 0
+        end
+
         local minPlayersHit = minRequired ~= nil
             and otherPlayerCount() < minRequired
         local minWinsHit = winRequired ~= nil
             and rejoinState.winHit == true
-        -- Minimum player amount and minimum wins have priority over the
-        -- Activate-after-duration timer. When either rule is true, cancel the
-        -- timer and rejoin now.
+        -- Minimum player amount and minimum wins have priority over every
+        -- timer. The latency countdown has priority over the
+        -- Activate-after-duration timer.
         if minPlayersHit or minWinsHit then
             rejoinState.delayEnd = nil
+            rejoinState.latencyDeadline = nil
+            rejoinState.latencySavedDelay = nil
+            rejoinState.latencyLowAt = nil
             startRejoinLoop(true)
+        elseif rejoinState.latencyDeadline ~= nil then
+            if now >= rejoinState.latencyDeadline then
+                rejoinState.latencyDeadline = nil
+                rejoinState.latencySavedDelay = nil
+                rejoinState.latencyLowAt = nil
+                rejoinState.delayEnd = nil
+                startRejoinLoop(true)
+            end
         elseif not Config.AutoRejoinDelayOn and rejoinState.delayEnd ~= nil then
             -- The delay was switched off while waiting: rejoin now.
             rejoinState.delayEnd = nil
@@ -6654,196 +6368,161 @@ local function initAutoRejoin()
 end
 RuntimeLog.Log("ENGINE", "initAutoRejoin BEGIN")
 initAutoRejoin()
-RuntimeLog.Log("ENGINE", "initAutoRejoin END AutoRejoin=" .. tostring(Config.AutoRejoin))
--- If AutoRejoin starts enabled (default-loadout script), start a fresh timer
--- or rejoin right away without waiting for a manual toggle click. Every script
--- execution resets Config to its defaults, so the countdown starts again.
-if Config.AutoRejoin and autoRejoinForce then autoRejoinForce() end
+RuntimeLog.Log("ENGINE", "initAutoRejoin END")
+-- If AutoRejoin starts enabled, start a fresh timer or rejoin right away
+-- without waiting for a manual toggle click.
+if Config.AutoRejoin and autoRejoinForce then
+    RuntimeLog.Log("ENGINE", "autoRejoinForce BEGIN (AutoRejoin=true)")
+    autoRejoinForce()
+    RuntimeLog.Log("ENGINE", "autoRejoinForce END")
+end
 
 --==== Main loop ====--
--- Stagger the first hook scan slightly after load so frame 1 stays smooth.
-local nextHookAttempt = os.clock() + 0.6
+RuntimeLog.Log("SECTION", "Main loop section begin")
 local nextPrune = 0
-local nextNameTagRefresh = 0
-RuntimeLog.FrameCount = 0
-RuntimeLog.LastFrameAt = os.clock()
-RuntimeLog.NextPulse = RuntimeLog.LastFrameAt + 2
-RuntimeLog.MainBeatAt = RuntimeLog.LastFrameAt
-RuntimeLog.MainPhase = "starting"
-RuntimeLog.Watchdog = true
-RuntimeLog.Log("LOOP", "main loop handler installed")
+RuntimeLog.NextMainSummary = os.clock()
+RuntimeLog.SummaryFrames = 0
+RuntimeLog.SummaryLoopTotal = 0
+RuntimeLog.SummaryLoopMax = 0
+RuntimeLog.SummaryGapMax = 0
+RuntimeLog.LastMainBeat = os.clock()
+startBallHookLoader()
+
+-- Lightweight watchdog active only during the 10-second log window. It records
+-- the last main-loop phase if a frame or the whole loop stalls.
+task.spawn(function()
+    while running and RuntimeLog.Enabled do
+        task.wait(0.1)
+        local now = os.clock()
+        if now - RuntimeLog.Start >= RuntimeLog.Limit then break end
+        RuntimeLog.Log("WATCH", string.format(
+            "stage=%s phase=%s frame=%d beatAge=%.3fs entries=%s hook=%s",
+            tostring(RuntimeLog.Stage), tostring(RuntimeLog.MainPhase),
+            RuntimeLog.FrameCount or 0, now - (RuntimeLog.LastMainBeat or now),
+            tostring(RuntimeLog.EntryCount or "?"),
+            tostring(RuntimeLog.HookInstalled or "?")))
+    end
+end)
 
 connect(RunService.Heartbeat, function()
     if not running then return end
     local now = os.clock()
-    RuntimeLog.FrameCount = RuntimeLog.FrameCount + 1
-    local frameGap = now - RuntimeLog.LastFrameAt
-    RuntimeLog.LastFrameAt = now
-    RuntimeLog.MainBeatAt = now
-    if RuntimeLog.FrameCount == 1 then
-        RuntimeLog.Log("LOOP", "first Heartbeat ran")
+    local frameStart = now
+    local frameGap = now - (RuntimeLog.LastMainBeat or now)
+    RuntimeLog.LastMainBeat = now
+    RuntimeLog.FrameCount = (RuntimeLog.FrameCount or 0) + 1
+
+    RuntimeLog.MainPhase = "camera"
+    refreshCameraMute()
+    RuntimeLog.MainPhase = "gui"
+    refreshGuiButtons(now)
+
+    RuntimeLog.MainPhase = "track"
+    scanFallbackBalls(now)
+    sampleFallbackBalls(now)
+
+    if Config.AutoParry then
+        RuntimeLog.MainPhase = "decide"
+        decideStep(now)
+        RuntimeLog.MainPhase = "fire"
+        fireStep(now)
+    else
+        gBest = nil
     end
-    if frameGap > 0.5 then
-        RuntimeLog.Log("FRAME_GAP", string.format("gap=%.3fs frame=%d stage=%s",
-            frameGap, RuntimeLog.FrameCount, tostring(RuntimeLog.Stage)))
-    end
-    local loopBegan = os.clock()
-    local okLoop, loopErr = pcall(function()
-        RuntimeLog.MainPhase = "timings"
-        refreshLiveTimings(now)
-        refreshCameraMute()
 
-        -- Track the ball only while a feature that needs it is on.
-        RuntimeLog.MainPhase = "tracking"
-        local tracking = Config.AutoParry or (Config.AutoWalk and Config.FollowBall)
-        if tracking and not hookInstalled() and now >= nextHookAttempt then
-            nextHookAttempt = now + 2
-            RuntimeLog.Log("HOOK", "installBallHook BEGIN")
-            local okHook, hookErr = pcall(installBallHook)
-            RuntimeLog.Log("HOOK", "installBallHook END ok=" .. tostring(okHook)
-                .. " err=" .. tostring(hookErr))
-        end
-        if tracking then
-            scanFallbackBalls(now)
-            sampleFallbackBalls(now)
-        end
+    RuntimeLog.MainPhase = "blatant"
+    blatantStep()
+    RuntimeLog.MainPhase = "curve"
+    autoCurveStep(now)
 
-        -- With Auto Parry off no detection or parry work runs at all, so the
-        -- default (all features off) state is completely idle.
-        RuntimeLog.MainPhase = "autoparry_check"
-        if Config.AutoParry then
-            RuntimeLog.MainPhase = "refreshGuiButtons"
-            refreshGuiButtons(now)
-            RuntimeLog.MainPhase = "ability_guard"
-            if extraHooks.abilityGuardStep then extraHooks.abilityGuardStep(now) end
-
-            RuntimeLog.MainPhase = "decide"
-            decideStep(now)
-            RuntimeLog.MainPhase = "fire"
-            fireStep(now)
-            RuntimeLog.MainPhase = "skill"
-            if extraHooks.skillStep then extraHooks.skillStep(now) end
-            RuntimeLog.MainPhase = "blatant"
-            if Config.Blatant or blatant.saved then blatantStep() end
-        else
-            gBest = nil
-        end
-
-        RuntimeLog.MainPhase = "nametags"
-        if Config.NameTags and now >= nextNameTagRefresh then
-            nextNameTagRefresh = now + 0.5
-            if nameTagsRefresh then nameTagsRefresh() end
-        end
-
-        RuntimeLog.MainPhase = "curve"
-        if extraHooks.autoCurveStep then extraHooks.autoCurveStep(now) end
-        RuntimeLog.MainPhase = "autoplay"
-        if Config.AutoPlay and extraHooks.autoPlayStep then extraHooks.autoPlayStep(now) end
-
-        RuntimeLog.MainPhase = "prune"
-        if now >= nextPrune then
-            nextPrune = now + 3
-            for body, entry in pairs(entries) do
-                if not body.Parent and now - entry.HookTime > 3 then
-                    entries[body] = nil
-                end
+    RuntimeLog.MainPhase = "prune"
+    if now >= nextPrune then
+        nextPrune = now + 3
+        for body, entry in pairs(entries) do
+            if not body.Parent and now - entry.HookTime > 3 then
+                entries[body] = nil
             end
         end
-        RuntimeLog.MainPhase = "idle"
-    end)
-    if not okLoop then
-        RuntimeLog.Error("main loop", loopErr)
     end
+    RuntimeLog.MainPhase = "idle"
 
-    local loopCost = os.clock() - loopBegan
-    if loopCost > 0.12 then
-        RuntimeLog.Log("SLOW_LOOP", string.format("cost=%.3fs frame=%d stage=%s",
-            loopCost, RuntimeLog.FrameCount, tostring(RuntimeLog.Stage)))
-    end
-    if now >= RuntimeLog.NextPulse then
-        RuntimeLog.NextPulse = now + 2
-        local memMB = "?"
-        pcall(function()
-            if type(gcinfo) == "function" then
-                memMB = string.format("%.1f", gcinfo() / 1024)
-            end
-        end)
-        RuntimeLog.Log("ALIVE", string.format(
-            "frame=%d gap=%.3fs cost=%.3fs memMB=%s stage=%s phase=%s",
-            RuntimeLog.FrameCount, frameGap, loopCost, memMB,
-            tostring(RuntimeLog.Stage), tostring(RuntimeLog.MainPhase)))
-    end
-end)
-
--- Independent file pulse: if the main loop or client freezes, the last WATCH
--- line shows the main-loop phase and the time since the last heartbeat.
-task.spawn(function()
-    local lastMemAt = 0
-    local memText = "?"
-    while running and RuntimeLog.Watchdog do
-        task.wait(0.25)
-        if not running or not RuntimeLog.Watchdog then break end
-        local watchNow = os.clock()
-        if watchNow >= lastMemAt + 1 then
-            lastMemAt = watchNow
-            pcall(function()
-                if type(gcinfo) == "function" then
-                    memText = string.format("%.1f", gcinfo() / 1024)
-                end
-            end)
+    local loopCost = os.clock() - frameStart
+    if RuntimeLog.Enabled then
+        RuntimeLog.SummaryFrames = (RuntimeLog.SummaryFrames or 0) + 1
+        RuntimeLog.SummaryLoopTotal = (RuntimeLog.SummaryLoopTotal or 0) + loopCost
+        if loopCost > (RuntimeLog.SummaryLoopMax or 0) then
+            RuntimeLog.SummaryLoopMax = loopCost
         end
-        RuntimeLog.Log("WATCH", string.format(
-            "frame=%d phase=%s beatAge=%.3fs memMB=%s stage=%s",
-            RuntimeLog.FrameCount or 0, tostring(RuntimeLog.MainPhase or "?"),
-            watchNow - (RuntimeLog.MainBeatAt or watchNow), memText, tostring(RuntimeLog.Stage)))
+        if frameGap > (RuntimeLog.SummaryGapMax or 0) then
+            RuntimeLog.SummaryGapMax = frameGap
+        end
+        if frameGap > 0.12 then
+            RuntimeLog.Log("FRAME_GAP", string.format(
+                "gap=%.3fs frame=%d stage=%s phase=%s",
+                frameGap, RuntimeLog.FrameCount, tostring(RuntimeLog.Stage),
+                tostring(RuntimeLog.MainPhase)))
+        end
+        if loopCost > 0.05 then
+            RuntimeLog.Log("SLOW_FRAME", string.format(
+                "cost=%.3fs frame=%d phase=%s entries=%s",
+                loopCost, RuntimeLog.FrameCount, tostring(RuntimeLog.MainPhase),
+                tostring(RuntimeLog.EntryCount or "?")))
+        end
+        if now >= (RuntimeLog.NextMainSummary or 0) then
+            RuntimeLog.NextMainSummary = now + 0.1
+            local entryCount, hookEntries, confirmed = 0, 0, 0
+            for _, entry in pairs(entries) do
+                entryCount = entryCount + 1
+                if entry.HookTime > -1e8 and now - entry.HookTime < 0.75 then
+                    hookEntries = hookEntries + 1
+                end
+                if entry.Confirmed then confirmed = confirmed + 1 end
+            end
+            RuntimeLog.EntryCount = entryCount
+            RuntimeLog.HookInstalled = hookInstalled()
+            local frames = RuntimeLog.SummaryFrames or 0
+            local avgCost = frames > 0 and (RuntimeLog.SummaryLoopTotal / frames) or 0
+            RuntimeLog.Log("LOOP", string.format(
+                "frames=%d avg=%.4fs max=%.4fs maxGap=%.4fs entries=%d hookEntries=%d confirmed=%d hook=%s autoParry=%s gBest=%s phase=%s stage=%s",
+                frames, avgCost, RuntimeLog.SummaryLoopMax or 0,
+                RuntimeLog.SummaryGapMax or 0, entryCount, hookEntries, confirmed,
+                tostring(RuntimeLog.HookInstalled), tostring(Config.AutoParry),
+                tostring(gBest ~= nil), tostring(RuntimeLog.MainPhase),
+                tostring(RuntimeLog.Stage)))
+            RuntimeLog.SummaryFrames = 0
+            RuntimeLog.SummaryLoopTotal = 0
+            RuntimeLog.SummaryLoopMax = 0
+            RuntimeLog.SummaryGapMax = 0
+        end
     end
 end)
 
 Loader.Step(96, "Warming up Main loop...")
 Loader.Finish(gui)
-RuntimeLog.Log("DONE", "Loader.Finish returned; window enabled")
+RuntimeLog.Snapshot("startup complete")
 
 _G.__AutoParryScratchV2 = {
     Connections = connections,
     Config = Config,
     Stop = function()
-        RuntimeLog.Log("STOP", "Stop BEGIN")
+        -- Flush any pending user change first, then pause saving so internal
+        -- cleanup resets (Noclip=false, WalkSpeedOn=false, etc.) are not
+        -- written over the user's saved preferences.
+        pcall(function()
+            if Persistence.Flush then Persistence.Flush() end
+            Persistence.Paused = true
+        end)
         running = false
         pcall(function() if Loader and Loader.Destroy then Loader.Destroy() end end)
-        pcall(function() if freezeReset then freezeReset() end end)
         pcall(function() if noclipReset then noclipReset() end end)
         pcall(function() if walkSpeedReset then walkSpeedReset() end end)
-        pcall(function() if autoWalkReset then autoWalkReset() end end)
-        pcall(function() if yLockReset then yLockReset() end end)
-        pcall(function() if nameTagsReset then nameTagsReset() end end)
-        pcall(function() if followReset then followReset() end end)
-        pcall(function() if resetParryState then resetParryState() end end)
+        pcall(blatantRestore)
         pcall(restoreCameraInput)
-        activePosition = nil
-        pcall(function()
-            if extraHooks.parryRingCleanup then extraHooks.parryRingCleanup() end
-        end)
-        pcall(function()
-            if extraHooks.autoCurveCleanup then extraHooks.autoCurveCleanup() end
-        end)
-        pcall(function()
-            if disable3DApply then disable3DApply(false) end
-        end)
-        pcall(function()
-            if type(hookShared) == "table" and hookShared.Handler == handleBallState then
-                hookShared.Handler = nil
-            end
-        end)
-        table.clear(entries)
+        pcall(function() if autoCurveCleanup then autoCurveCleanup() end end)
         for _, connection in ipairs(connections) do
             pcall(function() connection:Disconnect() end)
         end
         table.clear(connections)
         if gui then pcall(function() gui:Destroy() end) end
-        RuntimeLog.Log("STOP", "Stop END")
     end,
 }
-
-pcall(function() _G.__CBNRuntimeLog = RuntimeLog end)
-RuntimeLog.Log("DONE", "startup complete; log=" .. tostring(RuntimeLog.Path))
-pcall(function() print("[CBN-LOG] saved " .. tostring(RuntimeLog.Path)) end)
